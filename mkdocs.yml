@@ -16,6 +16,7 @@ nav:
       - Templates: guides/templates.md
       - "Build recipes": guides/build_recipes.md
       - "CI/CD integration": guides/cicd.md
+      - "GitLab CI": guides/gitlab_ci.md
       - "Best practices": guides/best_practices.md
       - Troubleshooting: guides/troubleshooting.md
   - Configuration:
@@ -108,6 +109,7 @@ plugins:
           - guides/templates.md: "Liquid templating for the RPM .spec and DEB control files — per-distro values and shared snippets."
           - guides/build_recipes.md: "Build patterns for tricky projects — CMake/Qt, Electron, pacman — plus the Qt6 dependency map, patching staged source, and package verification."
           - guides/cicd.md: "Running OmniPackage in CI/CD — GitHub Actions matrix, caching, and the recommended release flow."
+          - guides/gitlab_ci.md: "Running OmniPackage on GitLab CI — privileged runners, podman inside the job container, one job per distro, and an image cache in the GitLab Container Registry."
           - guides/best_practices.md: "Recommended patterns for production package pipelines."
           - guides/troubleshooting.md: "Diagnosing OmniPackage build failures — missing deps, unpackaged files, link/OOM errors, per-distro package-name lookup."
         Configuration:

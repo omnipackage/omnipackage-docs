@@ -91,4 +91,4 @@ For projects primed from both org-owned CI and contributor forks, declare two `i
 - [`mpz`](https://github.com/olegantonyan/mpz/blob/master/.omnipackage/config.yml) — single `github` entry, primed monthly from GitHub Actions with `GITHUB_TOKEN`.
 - [`omnipackage-rs`](https://github.com/omnipackage/omnipackage-rs/blob/master/.omnipackage/config.yml) — dual `github` / `github_personal` entries for org + contributor-fork workflows.
 
-The matching CI wiring (`refresh-omnipackage-cache.yml`, `permissions: packages: write`, the `.env`-writing step) is in the [CI/CD integration guide](../guides/cicd.md#image-cache-priming).
+The matching CI wiring (`refresh-omnipackage-cache.yml`, `permissions: packages: write`, the `.env`-writing step) is in the [CI/CD integration guide](../guides/cicd.md#image-cache-priming). For the GitLab Container Registry, see [GitLab CI](../guides/gitlab_ci.md#image-cache-on-gitlab-container-registry).

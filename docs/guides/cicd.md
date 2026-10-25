@@ -4,7 +4,7 @@ description: Run `omnipackage release` from CI — GitHub Actions matrix, image-
 
 # CI/CD integration
 
-Running `omnipackage release` from CI so every push, tag, or other trigger produces signed packages.
+Running `omnipackage release` from CI so every push, tag, or other trigger produces signed packages. For GitLab, see [GitLab CI](gitlab_ci.md).
 
 ## GitHub Actions
 
