@@ -1,0 +1,2471 @@
+# OmniPackage documentation
+
+> Reference, guides, and CLI docs for OmniPackage — build signed RPM and DEB packages for multiple Linux distros from one YAML config.
+
+OmniPackage is a CLI that drives standard Linux packaging tools (rpmbuild, debuild, createrepo_c, dpkg-scanpackages, gpg, podman/docker) from a single YAML config, so one project repo can ship signed RPM and DEB packages to many distros from a single `release` command.
+
+# Get started
+
+# OmniPackage documentation
+
+This documentation has the reference and guides for **OmniPackage**. OmniPackage is a CLI that builds and publishes signed RPM, DEB, and pacman packages to many Linux distributions (distros) from one YAML configuration. For the project overview, see [omnipackage.org](https://omnipackage.org/).
+
+## Where to start
+
+- [Get started](https://docs.omnipackage.org/getting_started/index.md): install the CLI and ship the bundled C example end-to-end.
+- [How it works](https://docs.omnipackage.org/guides/how_it_works/index.md): what `omnipackage release` does, step by step.
+- [Configuration](https://docs.omnipackage.org/configuration/index.md): every key in `.omnipackage/config.yml`.
+- [CLI reference](https://docs.omnipackage.org/cli/index.md): every subcommand and flag.
+
+## 30-second example
+
+```sh
+omnipackage init .
+echo "GPG_KEY=$(omnipackage gpg generate --name 'Your Name' --email you@example.com --format base64)" >> .env
+# edit .omnipackage/config.yml — point repositories: at your bucket
+omnipackage release .
+```
+
+Full walkthrough: [Get started](https://docs.omnipackage.org/getting_started/index.md).
+
+## Real-world projects
+
+- [`olegantonyan/mpz`](https://github.com/olegantonyan/mpz): a Qt desktop music player. It has 36 build targets, a Qt5 and Qt6 split with YAML anchors, per-distro CMake flags, and R2 with Cloudflare cache purges.
+- [`omnipackage/omnipackage-rs`](https://github.com/omnipackage/omnipackage-rs): OmniPackage, built with itself. `before_build_script` installs a current Rust toolchain on older distros. Newer distros use distro-packaged Rust. Dual GHCR caches cover org and contributor-fork workflows.
+- [`omnipackage/examples`](https://github.com/omnipackage/examples): minimal one-per-language templates (C, C++, CMake, Rust, Go, Python, Ruby, Crystal, Electron, Tauri).
+
+See [Examples](https://docs.omnipackage.org/examples/index.md) for details.
+
+## Links
+
+- [omnipackage.org](https://omnipackage.org/): project landing page
+- [GitHub](https://github.com/omnipackage/omnipackage-rs): source, issues, releases
+- Install OmniPackage with apt, dnf, zypper, or pacman one-liners: [x86_64](https://repositories.omnipackage.org/omnipackage-rs/stable/install.html) · [aarch64](https://repositories.omnipackage.org/omnipackage-rs/stable-aarch64/install.html)
+
+# Get started
+
+Install the CLI and build the bundled C example end-to-end.
+
+## Install the CLI
+
+Options:
+
+1. OmniPackage repositories (recommended): [x86_64](https://repositories.omnipackage.org/omnipackage-rs/stable/install.html) · [aarch64](https://repositories.omnipackage.org/omnipackage-rs/stable-aarch64/install.html)
+1. [AUR](https://aur.archlinux.org/packages/omnipackage): Arch alternative, for example `yay -S omnipackage`
+1. [Source](https://github.com/omnipackage/omnipackage-rs/): requires Rust 1.95+
+
+Make sure that the CLI is installed:
+
+```text
+omnipackage --version
+```
+
+If the binary is on `$PATH`, the command prints `omnipackage <version>`.
+
+## Build the example project
+
+Clone the [examples repository](https://github.com/omnipackage/examples). Then go to the C sample that uses a Makefile:
+
+```text
+git clone https://github.com/omnipackage/examples.git && cd examples/c_makefile
+```
+
+Generate a GPG key. To reuse a key that you already have, see [Sign packages](https://docs.omnipackage.org/guides/signing/index.md).
+
+```text
+echo "GPG_KEY=$(omnipackage gpg generate --name 'Your Name' --email 'you@example.com' --format base64)" >> .env
+```
+
+The command ASCII-armors the key, then encodes it in base64 so that it fits in an environment variable with no newline escapes.
+
+OmniPackage reads `.env` from the project root by default. To use a different file, set `--env-file`. `.env` now holds your private GPG key. Keep it out of version control. The examples repository already excludes it from Git.
+
+The `.` argument is the project root that contains `.omnipackage/config.yml`. Run `release`:
+
+```text
+omnipackage release .
+```
+
+The build log streams for each distro in `.omnipackage/config.yml`.
+
+The command writes local repositories to `~/omnipackage-examples-repos/c_makefile`. Open `install.html` there in a browser for copy-paste install instructions per distro. The directory also holds `install.sh` and `install.json`. `install.sh` detects the distro of the machine and installs the package in one step. `install.json` has the same data for automation (see [Install page](https://docs.omnipackage.org/guides/install_page/index.md)). The path comes from the `repositories` block in `.omnipackage/config.yml`. OmniPackage uses the first entry by default.
+
+## Next steps
+
+### Switch to S3 for production
+
+Local repositories are for tests. Production usually uses S3. The example configuration already includes an S3 block. Select it by name:
+
+```text
+omnipackage release . --repository "Example bucket"
+```
+
+### How secrets flow
+
+You declare secrets in `config.yml` with `${...}`, and OmniPackage gets their values from the environment. `config.yml` declares what is needed. `.env`, another env file, or the process environment holds the values. There are no hidden env settings.
+# Guides
+
+# How it works
+
+This page is a high-level walkthrough of what happens during `omnipackage release`. It is conceptual and explains the model, not the flags.
+
+## What it is
+
+OmniPackage is a thin wrapper over existing Linux packaging infrastructure. OmniPackage does not reinvent these tools:
+
+- Build tools: `rpmbuild`, `debuild`, `makepkg`
+- Repository metadata tools: `createrepo_c`, `dpkg-scanpackages`, `repo-add`
+- `gpg`
+- Container runtimes: `podman`, `docker`
+- Package managers: `apt`, `dnf`, `zypper`, `pacman`
+
+OmniPackage drives these tools in the correct order for each distro, with sensible defaults. As a result, one project repository can ship signed packages to many distros from one configuration file.
+
+The [About](https://omnipackage.org/about) page gives the motivation. Native Linux packaging works well for distro maintainers. But it is a steep climb for individual developers who want their users to `apt install` their software. OmniPackage closes that gap on both sides. Developers get one configuration and one command. Users get a generated install page with four copy-paste commands.
+
+## Two flows, one pipeline
+
+There's a developer-side flow and a user-side flow. The pipeline produces both.
+
+```
+flowchart TD
+  src["source repo"] -->|init| cfg["omnipackage config"]
+  cfg -->|release| build["per-distro container build"]
+  build -->|sign| pkg["signed package"]
+  pkg -->|publish| repo["signed repo on S3"]
+  repo --> page["generated install page"]
+  page --> install["users install"]
+```
+
+### Developer side
+
+1. **Scaffold** *(optional)*: `omnipackage init` detects the project type from marker files (for example `Cargo.toml`, `go.mod`, `CMakeLists.txt`, `pyproject.toml`). It renders a starter `.omnipackage/config.yml` and per-format template files (RPM `.spec.liquid`, `debian/` directory, pacman `PKGBUILD.liquid`). The generated templates are initial versions, not finished configurations. Edit `config.yml`, the spec, and the `debian/` files to match what your project builds and ships. If you prefer to hand-write the configuration from one of the [examples](https://docs.omnipackage.org/examples/index.md), skip this step.
+
+1. **Release**: `omnipackage release` reads the configuration and does these steps for each configured distro:
+
+   - Pulls the distro container image, for example `opensuse/leap:16.0`, `fedora:42`, `debian:trixie`, or `archlinux:latest`.
+   - Runs the distro's own setup commands inside the container, for example `zypper install ...`, `apt-get install build-essential debhelper ...`, `dnf install rpmdevtools ...`, or `pacman -Syu base-devel ...`. These are not OmniPackage code. They are verbatim distro-native shell commands.
+   - Renders the `.spec` (RPM), `debian/` (DEB), or `PKGBUILD` (pacman) templates with project and distro variables through Liquid. Then it invokes the distro's native build tool (`rpmbuild`, `debuild`, `makepkg`).
+   - Signs the `.rpm`, `.deb`, or `.pkg.tar.zst` package with the configured GPG key. The same key signs the packages and the repository metadata.
+   - Builds the repository metadata with the distro-native tool: `createrepo_c` for RPM, `dpkg-scanpackages` for DEB, and `repo-add` for pacman.
+   - Uploads the signed packages and metadata to S3 or to any S3-compatible store, for example R2, GCS, B2, or MinIO. See [`s3_repository`](https://docs.omnipackage.org/guides/s3_repository/index.md).
+   - Generates the [install page](https://docs.omnipackage.org/guides/install_page/index.md) (`install.html`). Next to it, it writes `install.sh`, a one-line installer that auto-detects the user's distro. It also writes `install.json`, the same per-distro data in machine-readable form for automation.
+
+`omnipackage prime` is separate from this flow. It pre-runs the distro setup commands and snapshots the container image to a registry. Later releases then skip the slow `apt-get install build-essential` phase. See [`image_caches`](https://docs.omnipackage.org/configuration/image_caches/index.md).
+
+`omnipackage` runs anywhere a container runtime does (laptop, VPS, any CI). A common setup is free end-to-end. GitHub Actions is free for public repositories. Cloudflare R2, Backblaze B2, and Google Cloud Storage have free tiers that cover small-to-mid projects.
+
+### User side
+
+What ends up at `<bucket_public_url>/<path_in_bucket>/install.html` is what a real end user sees:
+
+- For DEB-family distros, the page shows four commands. The first two add the apt source and import the GPG key. The last two run `apt-get update` and `apt-get install <package>`.
+- For RPM-family distros, the page shows the equivalent `dnf` or `zypper` commands.
+- For pacman distros (Arch, Manjaro), the page shows three steps: import the key with `pacman-key`, add the repository `Server` to `/etc/pacman.conf`, and run `pacman -Sy <package>`.
+
+Users who do not want to pick their distro by hand can run the one-line installer instead. It detects the distro from `/etc/os-release`, checks the CPU architecture, and runs the steps that apply:
+
+```text
+curl -fsSL <bucket_public_url>/<path_in_bucket>/install.sh | sh
+```
+
+To skip the confirmation prompt, add `-y`. To override detection, add `--distro <id>`. `install.json`, next to it, exposes the same per-distro data as a machine-readable array for automation. The data includes download URLs, the GPG public key, and install commands.
+
+After install, users receive updates through their distro's normal update command, for example `apt upgrade`, `dnf upgrade`, `zypper update`, or `pacman -Syu`. There is no opt-in updater, no Electron tray icon, and no separate channel. The repository is a normal signed repository served over HTTPS.
+
+## What it does not do
+
+- Build other package formats. OmniPackage builds only RPM, DEB, and pacman packages. Other formats, for example Flatpak, Snap, AppImage, and Nix, use a different approach. See [About](https://omnipackage.org/about) for the reasons. OmniPackage builds pacman packages into its own signed repository. It does not publish to the AUR.
+- Host your repository. You bring the bucket. In exchange, there is no vendor lock-in, and your packages live in storage that you control.
+- Sandbox installed software. Packages run with the same privileges as any package from `apt install`. There is no Flatpak-style isolation unless you ship it in your package. For example, ship an AppArmor or SELinux profile, or a `bwrap` or `firejail` wrapper around your binary.
+
+# Sign packages
+
+OmniPackage uses a GPG private key to sign every published `.deb`, `.rpm`, and `.pkg.tar.zst` package. It also signs this repository metadata:
+
+- DEB: `Release` and `InRelease`
+- RPM: `repomd.xml`
+- pacman: the signed `.db.tar.gz` database, plus a detached `.sig` for each package
+
+End users import the corresponding public key once, when they add the repository. `apt`, `dnf`, `zypper`, and `pacman` reject any package or metadata file with a signature that is not valid. The key is what makes a published repository trustable.
+
+`config.yml` references the key as base64-wrapped ASCII armor, normally through `${GPG_KEY}`. OmniPackage substitutes this value from a `.env` file or from the process environment. By default, the `.env` file is in the project root. To use a different file, use `--env-file <path>`.
+
+```yaml
+repositories:
+  - name: my-repo
+    provider: s3
+    gpg_private_key_base64: "${GPG_KEY}"
+    # ...
+```
+
+The rest of this page shows how to get that `GPG_KEY` value. You can generate a new key, export a key from your GPG keyring, or convert a key between formats.
+
+Keep the key secret and back it up
+
+The private key is the trust anchor for your repository. Treat it like any other production secret. Never commit it. Restrict access to it. Keep at least one backup in a safe location, for example a password manager or encrypted offline storage. **If you lose it, you cannot sign updates with the same key.** If you sign future releases with a *new* key, `apt`, `dnf`, and `zypper` on each user's system reject the updates with a signature-mismatch error. Before updates resume, each user must manually import the new public key, or remove and re-add the repository.
+
+## Generate a new key
+
+```sh
+omnipackage gpg generate --name "Your Name" --email you@example.com --format base64
+```
+
+This prints a single base64 line to stdout. Append it to `.env`:
+
+```sh
+echo "GPG_KEY=$(omnipackage gpg generate --name 'Your Name' --email you@example.com --format base64)" >> .env
+```
+
+What the command does:
+
+- Generates an RSA 4096-bit keypair with no expiration date.
+- Sets no passphrase: the build runs unattended, with no interactive prompt.
+- Prints only the private key. OmniPackage derives the public key from it on every publish, so you do not need to track them separately.
+- Runs in a temporary, isolated `GNUPGHOME`. It never touches your real `~/.gnupg`.
+
+The same key signs packages and repository metadata for the lifetime of the repository. If you rotate the key, every current user must re-import the new public key. Generate the key one time and keep the `.env` value safe.
+
+## Use a key you already have
+
+To reuse a GPG key that you already have, export it from your keyring. Then feed it through `omnipackage gpg convert`.
+
+### 1. Find the key ID
+
+```sh
+gpg --list-secret-keys --keyid-format=long
+```
+
+Note the `sec` line's key ID. It is the long hex value after `rsa<bits>/`.
+
+### 2. Remove the passphrase, if any
+
+OmniPackage cannot use a passphrased key. There is no interactive prompt during a build. Strip the passphrase first:
+
+```sh
+gpg --edit-key <KEY_ID>
+> passwd
+# enter the current passphrase, then leave the new passphrase empty
+> save
+```
+
+To keep your everyday key passphrased, **do not** do this on it. Instead, generate a dedicated unprotected signing subkey. Or generate a fresh key with `omnipackage gpg generate` (above). Use that key only to sign packages.
+
+### 3. Export the private key as ASCII armor
+
+```sh
+gpg --armor --export-secret-keys <KEY_ID> > signing-key.asc
+```
+
+The result is a multi-line `-----BEGIN PGP PRIVATE KEY BLOCK-----` block.
+
+### 4. Convert to base64 and put it in `.env`
+
+```sh
+echo "GPG_KEY=$(omnipackage gpg convert signing-key.asc)" >> .env
+rm signing-key.asc
+```
+
+After the key is in `.env`, delete `signing-key.asc`. There is no reason to keep two copies of the secret on disk.
+
+## Convert between formats
+
+`omnipackage gpg convert` round-trips between two key encodings:
+
+| Format   | What it is                                                                  | Where it is used                                                             |
+| -------- | --------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `pem`    | Plain ASCII armor (`-----BEGIN PGP PRIVATE KEY BLOCK-----`...). Multi-line. | What `gpg --armor --export-secret-keys` produces. Human-readable.            |
+| `base64` | The PEM block, base64-encoded into one line of ASCII.                       | What `config.yml` expects in `gpg_private_key_base64`. You put it in `.env`. |
+
+Why base64? ASCII-armored PGP keys contain newlines. Newlines do not survive `.env` files, GitHub Actions secrets, or shell `export VAR=...`. Multi-line GitHub Actions secrets work, but they are fragile. Base64 collapses the whole thing into a single line of `[A-Za-z0-9+/=]`, which round-trips cleanly through every layer between your laptop and the build container.
+
+```sh
+# pem → base64 (typical: prepare for .env); pem in, base64 out are the defaults
+omnipackage gpg convert signing-key.asc
+
+# base64 → pem (typical: inspect or re-import)
+omnipackage gpg convert key.b64 --input-format base64 --output-format pem | gpg --import
+
+# stdin works too
+cat signing-key.asc | omnipackage gpg convert --input-format pem --output-format base64
+```
+
+The conversion is loss-free: when you decode the base64 form, you get exactly the original ASCII-armored block.
+
+# Publish to S3
+
+This end-to-end walkthrough shows how to turn an S3 bucket or any S3-compatible storage into a public DEB, RPM, and pacman repository.
+
+If you have no preference, use **Cloudflare R2**. It is the most-tested provider here. Egress is free, so package downloads cost nothing. R2 also includes 10 GB of free storage.
+
+## AWS S3
+
+### 1. Create the bucket
+
+In the S3 console, select **Create bucket**. Pick a region (for example, `eu-central-1`) and a globally-unique name. Leave "Block all public access" on for now. Step 3 turns off the necessary parts of it.
+
+### 2. Create an IAM user with access keys
+
+Access keys come from **IAM**, not S3. Do not use the root account.
+
+1. In IAM, select **Users** → **Create user** (for example, `omnipackage-publisher`). Give the user programmatic access only, with no console login.
+
+1. Attach an inline policy scoped to this single bucket:
+
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [
+       {
+         "Effect": "Allow",
+         "Action": ["s3:ListBucket", "s3:GetBucketLocation"],
+         "Resource": "arn:aws:s3:::<bucket-name>"
+       },
+       {
+         "Effect": "Allow",
+         "Action": ["s3:PutObject", "s3:GetObject", "s3:DeleteObject", "s3:AbortMultipartUpload"],
+         "Resource": "arn:aws:s3:::<bucket-name>/*"
+       }
+     ]
+   }
+   ```
+
+1. Select **Security credentials** → **Create access key** → "Application running outside AWS". Copy both keys into your env file as `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. AWS shows the secret only once, and you cannot get it again later.
+
+From GitHub Actions, prefer OIDC with an IAM role over static keys.
+
+### 3. Make objects publicly readable
+
+S3 buckets are private by default behind two independent gates. Both gates must allow public reads.
+
+**Block Public Access (BPA)** is the bucket-level master switch. Select **Permissions** → **Block public access (bucket settings)** → Edit. Uncheck:
+
+- "Block public access to buckets and objects granted through *new* public bucket or access point policies"
+- "Block public access to buckets and objects granted through *any* public bucket or access point policies"
+
+Leave the two ACL boxes checked. Modern buckets use policies, not ACLs.
+
+**Bucket policy** is the actual grant. On the same Permissions tab, select **Bucket policy** → Edit:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "PublicReadGetObject",
+      "Effect": "Allow",
+      "Principal": "*",
+      "Action": "s3:GetObject",
+      "Resource": "arn:aws:s3:::<bucket-name>/*"
+    }
+  ]
+}
+```
+
+The `Resource` ARN ends in `/*` (objects), not the bare bucket. With both gates in place, objects are reachable at `https://<bucket-name>.s3.<region>.amazonaws.com/<key>`.
+
+### 4. Repository configuration
+
+```yaml
+- name: AWS S3 eu-central-1
+  provider: s3
+  gpg_private_key_base64: "${GPG_PRIVATE_KEY_BASE64}"
+  package_name: "sample-project"
+  s3:
+    bucket: omnipackage-repositories-891377066957-eu-central-1-an
+    path_in_bucket: "sample-project"
+    bucket_public_url: "https://omnipackage-repositories-891377066957-eu-central-1-an.s3.eu-central-1.amazonaws.com"
+    endpoint: "https://s3.eu-central-1.amazonaws.com"
+    access_key_id: "${AWS_ACCESS_KEY_ID}"
+    secret_access_key: "${AWS_SECRET_ACCESS_KEY}"
+    region: eu-central-1
+    force_path_style: false
+```
+
+Field notes:
+
+- `bucket_public_url`: the virtual-hosted REST endpoint (`https://<bucket>.s3.<region>.amazonaws.com`). It serves HTTPS once the bucket policy is in place. Do not use the `s3-website` endpoint (HTTP-only).
+- `endpoint`: the regional S3 API endpoint, for example `https://s3.eu-central-1.amazonaws.com`.
+- `region`: the actual AWS region. AWS requires it for SigV4. R2 uses `auto`, but AWS does not.
+- `force_path_style: false`: AWS uses virtual-hosted-style. Path-style is deprecated.
+
+### 5. Troubleshooting
+
+`AccessDenied` on the public URL almost always means:
+
+1. **BPA still blocks the policy.** The Permissions tab should show "Public" once both BPA and the policy are correct.
+1. **The bucket policy has no `/*`** on the resource ARN, or the bucket name is wrong.
+1. **The object does not exist.** Do a check with `aws s3 ls s3://<bucket>/<prefix>/`. When `s3:ListBucket` is not granted, AWS returns `AccessDenied` instead of `NoSuchKey`. This hides objects that do not exist.
+
+## Cloudflare R2
+
+R2 is S3-compatible with a few quirks.
+
+### 1. Create the bucket
+
+In the Cloudflare dashboard, select **R2** → **Create bucket**. R2 names are scoped to your account, not globally unique.
+
+### 2. Make it public via a custom subdomain
+
+R2 does not expose a public `*.r2.cloudflarestorage.com` URL. That endpoint is API-only and requires signed requests. Public access requires a **custom subdomain** under a Cloudflare-managed zone:
+
+In the bucket, select **Settings** → **Public access** → **Custom Domains** → **Connect Domain**. Enter the subdomain, for example `repositories-test.omnipackage.org`. Cloudflare provisions DNS and TLS automatically.
+
+The `r2.dev` subdomain is rate-limited and meant for development. Do not use it for a real repository.
+
+### 3. Create R2 API credentials
+
+In the R2 dashboard, select **Manage R2 API Tokens** → **Create API token**. Set the permissions to **Object Read & Write**, scoped to the bucket. Cloudflare returns an Access Key ID, a Secret Access Key, and the S3 API endpoint (`https://<account-id>.r2.cloudflarestorage.com`).
+
+### 4. Repository configuration
+
+```yaml
+- name: test repo on Cloudflare R2
+  provider: s3
+  gpg_private_key_base64: "${GPG_PRIVATE_KEY_BASE64}"
+  package_name: "sample-project"
+  s3:
+    bucket: repositories-test
+    path_in_bucket: "sample-project"
+    bucket_public_url: "https://repositories-test.omnipackage.org"
+    endpoint: "${CLOUDFLARE_R2_ENDPOINT}"
+    access_key_id: "${CLOUDFLARE_R2_ACCESS_KEY_ID}"
+    secret_access_key: "${CLOUDFLARE_R2_SECRET_ACCESS_KEY}"
+    region: auto
+    force_path_style: true
+    # Optional — see "CDN cache purge" below
+    cloudflare_zone_id: "${CLOUDFLARE_ZONE_ID}"
+    cloudflare_api_token: "${CLOUDFLARE_API_TOKEN}"
+```
+
+Field notes:
+
+- `bucket_public_url`: your custom subdomain. It must be the public host, **not** the R2 API endpoint.
+- `endpoint`: the S3 API endpoint of R2, scoped to the account. OmniPackage uses it only for uploads.
+- `region: auto`: R2 ignores the region. SigV4 still needs *some* value, and `auto` is what Cloudflare documents.
+- `force_path_style: true`: this value is required. R2's endpoint is account-scoped, so the bucket goes in the path.
+
+### 5. CDN cache purge (optional)
+
+Custom-subdomain R2 traffic flows through Cloudflare's edge, which caches `GET` responses. Without a purge, the edge can serve stale repository metadata (`Release`, `Packages.gz`, `repodata/`, the pacman `.db.tar.gz`) until the TTL expires.
+
+If both `cloudflare_zone_id` and `cloudflare_api_token` are set, OmniPackage purges the affected URL prefix after each upload. OmniPackage treats them as a pair. If one of them is not set, OmniPackage skips the purge step silently. A purge failure logs a warning but does not fail the publish.
+
+To get them:
+
+- **Zone ID**: in the Cloudflare dashboard, go to your domain → **Overview** sidebar (right side).
+- **API token**: select **My Profile** → **API Tokens** → **Create Token**. Create a custom token with **Zone → Cache Purge → Purge**, scoped to the zone. Do not use the global API key.
+
+If you can tolerate the edge TTL on repository updates, skip this step.
+
+## Google Cloud Storage
+
+GCS speaks an S3-compatible API.
+
+### 1. Create the bucket
+
+In the console, select **Cloud Storage** → **Buckets** → **+ Create**. Names are globally unique. Set **Access control = Uniform bucket-level access**.
+
+### 2. Service account + HMAC keys
+
+GCS authenticates the S3 API with **HMAC keys**, not JSON service-account files. Bind the key to a dedicated service account so that you can rotate it independently.
+
+1. In **IAM & Admin** → **Service Accounts**, create `omnipackage-publisher`.
+1. In the bucket, select **Permissions** → **Grant access**. Set the principal to the service account email. Set the role to **Storage Object Admin**.
+1. Select **Cloud Storage** → **Settings** → **Interoperability** → **+ Create a key for a service account**. Pick the publisher service account.
+1. Copy the access key and secret into your env file as `GCS_HMAC_ACCESS_KEY_ID` and `GCS_HMAC_SECRET_ACCESS_KEY`.
+
+### 3. Make objects publicly readable
+
+- Set **Public access prevention** (Configuration tab) to **Off**.
+- In **Permissions** → **Grant access**, add the principal `allUsers` with the role **Storage Object Viewer**.
+
+The bucket header then shows a "Public to internet" badge.
+
+### 4. Repository configuration
+
+```yaml
+- name: GCS europe-southwest1
+  provider: s3
+  gpg_private_key_base64: "${GPG_PRIVATE_KEY_BASE64}"
+  package_name: "sample-project"
+  s3:
+    bucket: omnipackage-repos
+    path_in_bucket: "sample-project"
+    bucket_public_url: "https://storage.googleapis.com/omnipackage-repos"
+    endpoint: "https://storage.googleapis.com"
+    access_key_id: "${GCS_HMAC_ACCESS_KEY_ID}"
+    secret_access_key: "${GCS_HMAC_SECRET_ACCESS_KEY}"
+    region: europe-southwest1
+    force_path_style: true
+```
+
+Field notes:
+
+- `bucket_public_url`: the path-style URL. Do not use the virtual-hosted URL (`<bucket>.storage.googleapis.com`).
+- `endpoint`: the single global endpoint. GCS has no regional variant.
+- `region`: the value must match the bucket's actual location. SigV4 is region-bound. Do not use `auto`.
+- `force_path_style: true`: this value is required. Virtual-hosted style trips signature mismatches.
+
+### 5. Cache and custom domains
+
+GCS serves public objects with `Cache-Control: public, max-age=3600` by default, so republished repository metadata can be stale for up to an hour. If that matters, override the bucket-default `Cache-Control` or set per-object headers.
+
+GCS cannot serve a custom domain over HTTPS on its own. Put a Google HTTPS Load Balancer with a backend bucket in front of it, or put Cloudflare in front of it. With Cloudflare, use the `cloudflare_zone_id` and `cloudflare_api_token` fields for cache purges, as in the R2 setup.
+
+# Publish to a local directory
+
+S3 is not mandatory. The `localfs` provider writes the same signed repository tree to a directory on the host. It does not upload the tree to a bucket. The output is a standard DEB, RPM, or pacman repository, identical to what an S3 target produces.
+
+Use it to:
+
+- inspect exactly what `publish` generates,
+- install on the same machine without any server,
+- self-host behind a web server or shared mount you already run.
+
+## Configuration
+
+```yaml
+- name: Local
+  provider: localfs
+  gpg_private_key_base64: "${GPG_KEY}"
+  package_name: "sample-project"
+  localfs:
+    path: "${HOME}/sample-project-repo"
+```
+
+`path` is the only `localfs` key. OmniPackage expands environment placeholders such as `${HOME}` from the [env file](https://docs.omnipackage.org/configuration/secrets/index.md). If the directory does not exist, OmniPackage creates it.
+
+## What gets written
+
+Each distro lands in its own subdirectory, named by the [distro id](https://docs.omnipackage.org/distros/index.md), with the package, the signed native repository metadata, and the public key. The generated [install page](https://docs.omnipackage.org/guides/install_page/index.md) and its sibling files sit at the root:
+
+```text
+sample-project-repo/
+├── install.html      # human-facing install page
+├── install.sh        # one-line installer, detects the distro
+├── install.json      # per-distro data, machine-readable
+├── badge.svg         # repo status badge
+├── fedora_42/
+│   ├── sample-project.repo
+│   ├── repodata/
+│   └── sample-project-1.0-1.x86_64.rpm
+├── debian_12/
+│   └── stable/
+│       ├── Release
+│       ├── Release.key
+│       ├── Packages.gz
+│       └── sample-project_1.0_amd64.deb
+└── arch/
+    ├── public.key
+    ├── sample-project.db.tar.gz
+    └── sample-project-1.0-1-x86_64.pkg.tar.zst
+```
+
+## Inspect and install locally
+
+For the per-distro install snippets, open `install.html` in a browser. To detect the distro and install in one step, run `install.sh`. `install.json` carries the same data for scripts. Because `localfs` has no public URL, the snippets point at `path` on disk, so they work as-is when you install on the same machine.
+
+## Self-host the repository
+
+The directory is a complete, standard repository. To serve it over the network, point any static web server (nginx, Caddy, `python -m http.server`) at `path`. As an alternative, place it on an NFS or SMB share. Package managers consume it like any other repository.
+
+The generated `install.html` links use the on-disk `path`, not your server's URL. For a networked repository, give consumers the repository URL directly. For a turnkey public repository with an install page that points to the public URL, an [S3-compatible backend](https://docs.omnipackage.org/guides/s3_repository/index.md) is simpler. This includes self-hosted MinIO, which speaks the same S3 API.
+
+## Retention
+
+[`retain_packages`](https://docs.omnipackage.org/configuration/repositories/#package-retention) works the same as for S3. Each `publish` or `release` keeps the new build and the N most recent packages per distro. It prunes the other packages from `path`.
+
+# The install page
+
+`publish` and `release` write four files to the repository root, next to the per-distro package trees: `install.html`, `install.sh`, `install.json`, and `badge.svg`. Each publish updates the published distro's entry and keeps the other entries. This keeps the files complete when you publish one distro at a time, as in a [CI matrix](https://docs.omnipackage.org/guides/cicd/index.md).
+
+For S3 repositories, `omnipackage info --show-install-page-url` prints the page URL.
+
+## `install.html`
+
+A self-contained static page with install instructions for every published distro, grouped by family. Each entry holds copy-paste shell steps and the repository's GPG public key. The header offers a one-line `curl ... | sh` that runs `install.sh`. The page has light and dark themes and uses no external assets.
+
+The page stores its data as JSON in a `<script type="application/json" id="data">` element. The next publish reads the previous entries from this element. A [custom template](#custom-install-page) must keep that element.
+
+## `install.sh`
+
+The POSIX installer behind the one-liner. The installer:
+
+- Picks the distro ID from `/etc/os-release`.
+- Refuses to run on a CPU architecture that is different from the architecture of the packages.
+- Asks for confirmation.
+- Needs root. If `sudo` is available, it uses `sudo`.
+
+| Flag            | Effect                                      |
+| --------------- | ------------------------------------------- |
+| `-y`, `--yes`   | Skip the confirmation prompt                |
+| `--distro <id>` | Use this distro id instead of autodetection |
+| `-h`, `--help`  | Usage                                       |
+
+## `install.json`
+
+The same data for scripts: a JSON array with one object per distro.
+
+| Field           | Meaning                                                              |
+| --------------- | -------------------------------------------------------------------- |
+| `distro_id`     | Distro id, for example `fedora_42`                                   |
+| `distro_name`   | Human-readable name                                                  |
+| `distro_family` | Family that the page groups distros by, for example Debian or Fedora |
+| `install_steps` | Install commands, one array element per shell line                   |
+| `gpg_key`       | ASCII-armored public key                                             |
+| `download_url`  | Direct URL of the distro's latest package file                       |
+| `package_type`  | `rpm`, `deb`, or `pacman`                                            |
+| `arch`          | `x86_64` or `aarch64`                                                |
+| `package_name`  | From `config.yml`                                                    |
+| `timestamp`     | RFC 3339 time of that distro's last publish                          |
+
+## `badge.svg`
+
+A shields-style badge: the repository `name` from `config.yml` on the left, and the distro count for each package format on the right (for example, `12 RPM 8 DEB`). After an S3 publish, OmniPackage prints ready-to-paste badge markdown in the log.
+
+## Custom install page
+
+`publish` and `release` accept `--custom-install-page <path>`: a [Liquid](https://shopify.github.io/liquid/) template that replaces the built-in page. Two rules:
+
+- Keep a `<script type="application/json" id="data">` element. Publish stores the distro data there and reads it back on the next run. Without this element, previously published distros drop off the page.
+- The template context is `package_name` plus any extra keys on the [repository entry](https://docs.omnipackage.org/configuration/repositories/index.md): a `homepage: https://myapp.example.com` line on the repository renders as `{{ homepage }}`.
+
+Start from the built-in [`install.html.liquid`](https://github.com/omnipackage/omnipackage-rs/blob/master/src/publish/repo_files/install.html.liquid).
+
+# Templates
+
+OmniPackage renders the RPM `.spec` file, the DEB `debian/` control files, and the pacman `PKGBUILD` from [Liquid](https://shopify.github.io/liquid/) templates. This page covers the template context and how to feed per-distro values into one shared template.
+
+## Why template
+
+A valid `.spec` file or `debian/control` is mostly boilerplate that is identical across the distros in a family. The `%build` recipe, `Source0`, and `Description` are the same. The parts that differ are small:
+
+- Package dependency names, for example `qt6-base-common-devel` on openSUSE and `qt6-qtbase-devel` on Fedora.
+- Optional CMake flags, for example for Qt5 or Qt6.
+- Occasional tool overrides, for example a different compiler on an older distro.
+
+Without templates, you must carry a copy of the spec for every distro, and the copies drift apart. With templates, you keep one `.spec.liquid` and one `debian/` directory. All values that vary come from `config.yml` for each distro: names, version, maintainer, dependencies, and custom flags.
+
+## Where templates live
+
+In `config.yml`:
+
+```yaml
+rpm:
+  spec_template: ".omnipackage/myapp.spec.liquid"
+
+deb:
+  debian_templates: ".omnipackage/deb"
+
+pacman:
+  pkgbuild_template: ".omnipackage/PKGBUILD.liquid"
+```
+
+- **RPM**: a single file with the `.liquid` suffix. The rendered output goes into the rpmbuild tree as the spec file.
+- **DEB**: a directory. OmniPackage renders every file in it that ends in `.liquid` and removes the `.liquid` suffix (`control.liquid` → `control`). OmniPackage copies files without `.liquid` verbatim. This is useful for files such as `compat`, license files, and scripts.
+- **pacman**: a single file with the `.liquid` suffix. The rendered output is the `PKGBUILD` that `makepkg` builds (Arch, Manjaro). It is a normal PKGBUILD with `build()` and `package()` functions.
+
+A typical DEB tree contains `control.liquid`, `changelog.liquid`, `rules.liquid`, and `compat.liquid`. See the [`c_makefile` example](https://github.com/omnipackage/examples/tree/master/c_makefile/.omnipackage/deb) for a complete minimal set.
+
+## Built-in variables
+
+Every template renders with these in scope:
+
+| Variable               | Type                     | Source                                                                                                                   |
+| ---------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------ |
+| `version`              | string                   | Output of the configured `version_extractor`                                                                             |
+| `current_time_rfc2822` | string                   | Render-time timestamp. `debian/changelog` uses it.                                                                       |
+| `package_name`         | string                   | From the build entry in `config.yml`                                                                                     |
+| `maintainer`           | string                   | From the build entry                                                                                                     |
+| `homepage`             | string                   | From the build entry                                                                                                     |
+| `description`          | string                   | From the build entry                                                                                                     |
+| `build_dependencies`   | array of strings         | From the build entry                                                                                                     |
+| `runtime_dependencies` | array of strings         | From the build entry                                                                                                     |
+| `secrets`              | object (string → string) | From the `secrets:` block. Access a value as `{{ secrets.MY_KEY }}`.                                                     |
+| `source_folder_name`   | string                   | RPM and pacman: the name of the staged source tarball directory. The pacman source is `{{ source_folder_name }}.tar.gz`. |
+
+Arrays render with the Liquid `join` filter:
+
+```liquid
+BuildRequires: {{ build_dependencies | join: ' ' }}
+Requires: {{ runtime_dependencies | join: ', ' }}
+```
+
+RPM uses spaces and DEB uses `,`. The templates choose the separator, not the engine.
+
+## Custom per-distro variables
+
+OmniPackage passes any field on a build entry in `config.yml` beyond the known keys above straight into the template context, with the same name. This is the mechanism for per-distro variation.
+
+This example from [`mpz`](https://github.com/olegantonyan/mpz/blob/master/.omnipackage/config.yml) compiles the same Qt-based project against Qt5 on some distros and Qt6 on others:
+
+```yaml
+debian_qt5: &debian_qt5
+  build_dependencies: [gcc, make, cmake, qtbase5-dev, qtmultimedia5-dev]
+  CMAKE_EXTRA_CLI: "-DUSE_QT5=ON"
+  <<: *deb
+
+debian_qt6: &debian_qt6
+  build_dependencies: [gcc, make, cmake, qt6-base-dev, qt6-multimedia-dev]
+  <<: *deb
+
+builds:
+  - distro: "debian_12"
+    <<: *debian_qt5
+  - distro: "debian_13"
+    <<: *debian_qt6
+```
+
+Then, in the [shared spec and rules templates](https://github.com/olegantonyan/mpz/blob/master/.omnipackage/deb/rules.liquid):
+
+```liquid
+cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr {{ CMAKE_EXTRA_CLI }} ..
+```
+
+For Qt5 distros, this expands to `... -DUSE_QT5=ON ..`. For Qt6 distros, it expands to `... ..`. The extra space is harmless to `cmake`. One template serves two distro flavors, with no fork.
+
+Custom values can be strings, integers, floats, or booleans: any type that YAML produces. Templates address them by the same key as in YAML.
+
+## Liquid basics
+
+- `{{ var }}`: substitute a value.
+- `{{ var | filter }}`: apply a filter, for example `join`, `upcase`, `default`, or `size`.
+- `{% if cond %}...{% endif %}`: conditional block.
+- `{% for x in arr %}...{% endfor %}`: loop.
+
+Useful patterns:
+
+```liquid
+{% if runtime_dependencies.size > 0 %}
+Requires: {{ runtime_dependencies | join: ', ' }}
+{% endif %}
+```
+
+```liquid
+{{ secrets.SENTRY_DSN | default: "" }}
+```
+
+## Undefined variables render as empty
+
+A reference to a variable that is not set anywhere does **not** cause an error. The variable renders as an empty string. In `{% if %}`, it evaluates as falsy. This is deliberate, so a custom variable like `CMAKE_EXTRA_CLI` can be set on some distros and omitted on others without conditional guards in the template.
+
+The flip side: typos render silently. If a value does not appear where you expect, double-check the spelling in both `config.yml` and the template.
+
+# Build recipes
+
+OmniPackage builds each package in a clean per-distro container. Most projects need only `build_dependencies` filled in (see [builds](https://docs.omnipackage.org/configuration/builds/index.md)). The patterns below cover the cases that need more: Qt and CMake quirks, Electron apps, and Arch. To match a specific error message to a fix, see [Troubleshooting](https://docs.omnipackage.org/guides/troubleshooting/index.md).
+
+## CMake and Qt
+
+- **Make install rules unconditional.** If a project gates its `install()` rules behind an AppImage or qmake flag, lift them into an always-on `if(UNIX AND NOT APPLE)` block. Then packaging works without that flag. Install the binary, the `.desktop` file, the icons, and the AppStream `metainfo`. Upstream often forgets the `metainfo`.
+
+- **Exclude bundled-library artifacts with a component.** Bundled dependencies (for example Qt-Advanced-Docking-System) ship their own `install()` rules for headers, a static library, and CMake configuration files. These files land in the buildroot and trigger rpm's *"Installed (but unpackaged) files"* error. Tag your own rules with a component. Then install only that component:
+
+  ```sh
+  # rpm  %install
+  DESTDIR=%{buildroot} cmake --install _build --component myapp
+  # debian/rules
+  DESTDIR=$(CURDIR)/debian/<pkg> cmake --install _build --component myapp
+  ```
+
+- **On deb, drive `cmake` directly, not `dh_auto_configure`.** `dh_auto_configure` forces `-DFETCHCONTENT_FULLY_DISCONNECTED=ON`. With this setting, CPM and FetchContent cannot download bundled dependencies, so the fetched targets never exist and `target_link_libraries` fails. Drive cmake yourself in `debian/rules`. The recipes are **TAB**-indented:
+
+  ```makefile
+  %:
+      dh $@
+  override_dh_auto_configure:
+      cmake -S . -B _build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+  override_dh_auto_build:
+      cmake --build _build --parallel
+  override_dh_auto_test:
+  override_dh_auto_install:
+      DESTDIR=$(CURDIR)/debian/{{ package_name }} cmake --install _build --component myapp
+  ```
+
+- **Initialize submodules first.** OmniPackage stages the working tree with rsync, so uninitialized submodules ship empty and the build can't find the subproject. Before you build, run `git submodule update --init --recursive`. `--recursive` matters for nested submodules.
+
+- **Relocate hardcoded `DESTINATION lib` for lib64 distros.** A project that installs libraries to a literal `lib` puts them in `/usr/lib`. On lib64 distros (Fedora, openSUSE, EL, Mageia), the loader looks in `/usr/lib64`. At runtime, the app then can't find its own private libraries. Fix this in the spec `%install`. Debian's `/usr/lib` is correct, so guard on it:
+
+  ```sh
+  if [ "%{_libdir}" != "/usr/lib" ] && [ -d %{buildroot}/usr/lib ]; then
+    mkdir -p %{buildroot}%{_libdir}; mv %{buildroot}/usr/lib/* %{buildroot}%{_libdir}/; fi
+  ```
+
+- **Nudge deb for private or no-SONAME libraries.** Internal shared libraries with no version (`libfoo.so`) carry no shlibs entry, so `dpkg-shlibdeps` reports *no dependency information found*. rpm self-satisfies through the basename Provides and Requires. On deb, add an override:
+
+  ```makefile
+  override_dh_shlibdeps:
+      dh_shlibdeps -l$(DESTROOT)/usr/lib -- --ignore-missing-info
+  ```
+
+- **QML modules and the SVG plugin aren't auto-detected.** The app dlopens them and does not link them, so list them in `runtime_dependencies`. See the [QML map](#qt6-dependencies) below.
+
+Tip
+
+Complete examples: [`mpz`](https://github.com/olegantonyan/mpz/tree/master/.omnipackage) and [`rssguard`](https://github.com/olegantonyan/rssguard/tree/master/.omnipackage).
+
+## Qt6 dependencies
+
+Package names diverge per distro **family**. This is the primary reason for per-family anchors. The table below is for a Qt6 and CMake app with these needs:
+
+- Core, Gui, Widgets, Network, and PrintSupport (all in qtbase)
+- **Core5Compat** and **LinguistTools**
+- **GuiPrivate** (for example, for a bundled docking system)
+
+| Need                                                 | Fedora and RHEL            | openSUSE                                 | Debian and Ubuntu                  |
+| ---------------------------------------------------- | -------------------------- | ---------------------------------------- | ---------------------------------- |
+| compiler + build tools                               | `gcc-c++ cmake make git`   | `gcc-c++ cmake make git`                 | `build-essential cmake git`        |
+| Qt6 base (Core, Gui, Widgets, Network, PrintSupport) | `qt6-qtbase-devel`         | `qt6-base-devel`                         | `qt6-base-dev`                     |
+| Qt6 **private** headers (GuiPrivate)                 | `qt6-qtbase-private-devel` | `qt6-base-private-devel`                 | `qt6-base-private-dev`             |
+| Core5Compat                                          | `qt6-qt5compat-devel`      | `qt6-qt5compat-devel`                    | `qt6-5compat-dev`                  |
+| LinguistTools (lrelease)                             | `qt6-qttools-devel`        | `qt6-tools-devel` + `qt6-linguist-devel` | `qt6-tools-dev` + `qt6-l10n-tools` |
+| OpenGL dev                                           | `mesa-libGL-devel`         | `Mesa-libGL-devel`                       | `libgl-dev`                        |
+
+On **AlmaLinux and Rocky**, Qt6 lives in EPEL and CRB, which aren't on the base image and install *after* `build_dependencies`. Pull them in `before_build_script` instead:
+
+```yaml
+el_rpm: &el_rpm
+  <<: *common
+  build_dependencies: [gcc-c++, cmake, make, git]
+  before_build_script: >-
+    dnf install -y epel-release &&
+    dnf install -y --nobest --enablerepo=crb
+    qt6-qtbase-devel qt6-qtbase-private-devel qt6-qttools-devel qt6-qt5compat-devel mesa-libGL-devel
+  rpm: { spec_template: ".omnipackage/specfile.spec.liquid" }
+```
+
+### Runtime QML modules
+
+A QML app dlopens its imported modules and the SVG imageformat plugin at runtime, so they must be explicit `runtime_dependencies`:
+
+| Import or need                                                            | Fedora and RHEL                                                                 | openSUSE                                                                                          | Debian and Ubuntu                                                                                                                                                                                                                   |
+| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| QtQuick, QtQml, Layouts, Shapes, Controls, Dialogs, Templates, Qt.labs.\* | `qt6-qtdeclarative` *(usually auto-pulled by the linked `libQt6Quick6` soname)* | **`qt6-declarative-imports`** *(a separate package: the soname does **not** pull it, so list it)* | one `qml6-module-*` per import: `qml6-module-qtquick`, `-qtquick-controls`, `-qtquick-dialogs`, `-qtquick-layouts`, `-qtquick-shapes`, `-qtcore`, `-qt-labs-platform`, `-qt-labs-qmlmodels`, `-qtqml-models`, `-qtqml-workerscript` |
+| SVG imageformat plugin (SVG icons)                                        | `qt6-qtsvg`                                                                     | `libQt6Svg6` *(ships the plugin)*                                                                 | `qt6-svg-plugins` *(not `libqt6svg6`, which is only the library)*                                                                                                                                                                   |
+
+Warning
+
+On openSUSE, the whole QtQuick and Controls import tree lives in `qt6-declarative-imports`. The linked-soname dependencies do **not** pull this package. If you omit it, the app starts with `module "QtQuick" is not installed`. A missing module only shows at runtime, so confirm the real set with the smoke-test in [Verifying a built package](#verify-a-built-package).
+
+## Patch the staged source
+
+Sometimes the build needs a source change that the repository doesn't have, and you can't or shouldn't commit it. Examples are a missing QML import, an extra `install()` rule, or a stale flag. Patch the **staged** copy at build time: the change lives entirely in `.omnipackage/`, and the committed tree stays pristine.
+
+Put an **idempotent** script in `.omnipackage/`. Guard every edit so re-runs are no-ops. Call the script from both formats: the rpm `%prep` (after `%setup`) and the deb `override_dh_auto_configure` (before configure):
+
+```sh
+# .omnipackage/patch-qml.sh — inject a private-module import that went fully
+# private in QtQuick.Controls.impl in Qt 6.11 (harmless on older Qt).
+set -eu
+for f in $(grep -rlE '\bIconImage\b' src --include='*.qml' 2>/dev/null || true); do
+  grep -q 'QtQuick\.Controls\.impl' "$f" || sed -i '/^import QtQuick\.Controls$/a import QtQuick.Controls.impl' "$f"
+done
+```
+
+```spec
+%prep
+%setup -q -n {{ source_folder_name }}
+sh .omnipackage/patch-qml.sh
+```
+
+```makefile
+override_dh_auto_configure:
+    sh .omnipackage/patch-qml.sh
+    dh_auto_configure -- -DCMAKE_BUILD_TYPE=Release
+```
+
+`.omnipackage/` is part of the staged tree, so the script is present in-container at the source root. The same trick installs an upstream-forgotten file straight from the spec or `rules` (`install -Dm644 foo.metainfo.xml %{buildroot}%{_datadir}/metainfo/…`).
+
+## Electron and Node
+
+If `init` detects `package.json`, it selects the electron type. The whole build runs inside a shared `install.sh` called from the rpm `%install` and the deb `override_dh_auto_install`. The spec `%build` stays empty. The script does these steps:
+
+1. Provisions Node.
+1. Runs the JS build.
+1. Runs `electron-builder --linux dir`.
+1. Stages `dist_electron/linux-unpacked/` into `/opt/<pkg>/`.
+1. Writes the `.desktop` file, the icons, and the `/usr/bin/<pkg>` launcher itself.
+
+Reference: [`pulsar`](https://github.com/olegantonyan/pulsar/tree/master/.omnipackage).
+
+Provision the toolchain in `before_build_script`. This script runs in the source root:
+
+```sh
+# node-gyp needs a modern python3:
+mkdir -p /usr/local/bin
+for py in /usr/bin/python3.13 /usr/bin/python3.12 /usr/bin/python3.11; do
+  [ -x "$py" ] && { ln -sf "$py" /usr/local/bin/python3; break; }
+done
+# gcc >= 11 where the default is older (needs gcc-NN / g++-NN in build_dependencies):
+for v in 15 14 13 12 11; do
+  if [ -x "/usr/bin/g++-$v" ]; then
+    ln -sf /usr/bin/gcc-$v /usr/local/bin/gcc; ln -sf /usr/bin/gcc-$v /usr/local/bin/cc
+    ln -sf /usr/bin/g++-$v /usr/local/bin/g++; ln -sf /usr/bin/g++-$v /usr/local/bin/c++; break
+  fi
+done
+# nvm via curl (NOT wget — see the openSUSE TW gotcha in Troubleshooting):
+export NVM_DIR=/nvm PROFILE=/profile; mkdir -p "$NVM_DIR"; touch "$PROFILE"
+nvm --version || { curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.2/install.sh | bash; source "$PROFILE"; }
+```
+
+Use `install.sh` to build and stage the app (`$1` = buildroot, `$2` = package name):
+
+```sh
+source /profile
+nvm install; corepack enable; nvm use     # Node from .nvmrc, yarn from packageManager
+export HUSKY=0                             # husky's git hooks fail (.git is stripped)
+yarn install                              # runs electron-builder install-app-deps
+yarn <build>
+( cd <app> && yarn electron-builder --linux dir --publish never )
+mkdir -p "$1/opt/$2"; cp -a <app>/dist_electron/linux-unpacked/. "$1/opt/$2/"
+# prune foreign/musl prebuilts — keep only this build's linux+arch:
+U="$1/opt/$2/resources/app.asar.unpacked/node_modules"
+case "$(uname -m)" in x86_64) drop=arm64;; aarch64) drop=x64;; *) drop=;; esac
+find "$U" -depth ! -path '*/src/*' \( -iname '*darwin*' -o -iname '*win32*' -o -iname '*-musl*' \) -exec rm -rf {} +
+[ -n "$drop" ] && find "$U" -depth -iname "*linux-$drop*" -exec rm -rf {} +
+mkdir -p "$1/usr/bin"; ln -sf "/opt/$2/$2" "$1/usr/bin/$2"   # launcher symlink
+```
+
+The spec carries a few defines so rpm doesn't strip or shlibdep the prebuilt bundle:
+
+```spec
+%undefine __brp_mangle_shebangs                       # bundled node_modules use versionless shebangs
+%define debug_package %{nil}
+%define __os_install_post %{nil}                       # don't strip bundled/foreign-arch binaries
+%global __requires_exclude ^.+\\.so\\(\\)\\(64bit\\)$   # drop unversioned bundled-soname Requires
+```
+
+The deb rules drive `install.sh` and disable strip and shlibdeps. The recipes are TAB-indented:
+
+```makefile
+override_dh_auto_install:
+    $(CURDIR)/.omnipackage/install.sh $(CURDIR)/debian/{{ package_name }} {{ package_name }}
+override_dh_strip:
+override_dh_shlibdeps:
+```
+
+Because shlibdeps is off, the deb runtime dependencies are explicit. They are the Electron desktop libraries, with t64 alternations for newer releases: `"libgtk-3-0t64 | libgtk-3-0"`, `"libatspi2.0-0t64 | libatspi2.0-0"`, plus `libnotify4 libnss3 libxss1 libxtst6 libuuid1 libsecret-1-0 xdg-utils`. rpm auto-detects the versioned system libraries.
+
+Note
+
+The toolchain floor is **glibc ≥ 2.28** (Node 22 prebuilt) and **gcc ≥ 11** (C++20 `<source_location>`). EL8 and pre-gcc11 Debian or Ubuntu can't build without a hack. On EL8, gcc-toolset needs `scl enable`. Drop these distros.
+
+## pacman and Arch
+
+`arch` and `manjaro` build the one `PKGBUILD.liquid` with `makepkg`. OmniPackage runs `makepkg` as an unprivileged `omnibuild` user, so you do not need to configure anything. It's a normal PKGBUILD, Liquid-rendered:
+
+```bash
+pkgname={{ package_name }}
+pkgver={{ version }}                  # makepkg forbids `-`; 0.99~master.<ts>.<hash> is fine
+pkgrel=1
+pkgdesc="{{ description }}"
+arch=("$(uname -m)")                  # never hardcode x86_64 — makepkg sources this
+url="{{ homepage }}"
+{% if runtime_dependencies.size > 0 %}depends=({{ runtime_dependencies | join: ' ' }}){% endif %}
+options=('!lto')                      # only if it links prebuilt C/asm (aws-lc-rs, ring)
+source=("{{ source_folder_name }}.tar.gz")
+sha256sums=('SKIP')                   # local staged tarball — nothing remote to verify
+
+build()   { cd "$srcdir/{{ source_folder_name }}"; <compile>; }
+package() { cd "$srcdir/{{ source_folder_name }}"; <install into $pkgdir>; }
+```
+
+- **`build_dependencies` are Arch names.** `base-devel` (gcc, make, and other tools) is preinstalled. makepkg runs `--nodeps`, so `build_dependencies` install the toolchain. The PKGBUILD's `depends` and `makedepends` do not. You do not need a `before_build_script`, because rust, go, crystal and shards, python and python-pip, and ruby are all in the official repositories.
+- **install.sh-based types** (python, ruby, electron): `package()` just runs the shared `.omnipackage/install.sh "$pkgdir"`. These types need no `build()` and no `!lto`.
+- **Output:** `<name>-<ver>-<rel>-<arch>.pkg.tar.zst` and a detached `.sig`. The signed repository database is `<project_slug>.db.tar.gz`.
+
+## Verify a built package
+
+A successful build isn't proof the package installs and runs. Build one rpm and one deb. Then inspect the contents and the auto-detected dependencies. The build host is often **not** Debian, so read the `.deb` with `ar`+`tar` rather than `dpkg`:
+
+```sh
+# RPM
+rpm -qlp pkg.rpm     # files — expect only your paths, no bundled-lib headers/.a/cmake
+rpm -qpR pkg.rpm     # Requires — expect auto-detected libs (Qt6, libc, libstdc++, …)
+rpm -qip pkg.rpm     # name / version / license / summary
+
+# DEB without dpkg (match the data member's extension: .xz/.zst/.gz)
+m=$(ar t pkg.deb | grep '^data.tar')
+ar p pkg.deb "$m" | xz -dc | tar -tf -                          # file list
+ar p pkg.deb "$(ar t pkg.deb | grep '^control.tar')" | xz -dc | tar -xO ./control   # Depends/Description
+
+# pacman (.pkg.tar.zst — zstd-aware tar, no pacman needed)
+tar -xOf pkg.pkg.tar.zst .PKGINFO    # pkgname/pkgver/arch/depends
+tar -tf  pkg.pkg.tar.zst             # files (ignore the .PKGINFO/.BUILDINFO/.MTREE dotfiles)
+```
+
+Static inspection misses **runtime** gaps, for example a dlopened QML module or plugin that isn't a dependency. For GUI apps, smoke-test the real package in a throwaway container. Install the package with its dependencies. Then run it headless.
+
+```sh
+# DEB (apt resolves deps from a local file with the leading ./)
+podman run --rm -v "$DEB":/p.deb:ro,Z debian:13 bash -c \
+  'apt-get update -qq && apt-get install -y ./p.deb && QT_QPA_PLATFORM=offscreen timeout 6 myapp 2>&1 | grep -i "not a type\|not installed" && echo BROKEN || echo OK'
+```
+
+See also [Best practices → Test the installed package](https://docs.omnipackage.org/guides/best_practices/#test-the-installed-package-not-just-the-build) and [`omnipackage portal`](https://docs.omnipackage.org/cli/portal/index.md).
+
+# CI/CD integration
+
+Run `omnipackage release` from CI so every push, tag, or other trigger produces signed packages. For GitLab, see [GitLab CI](https://docs.omnipackage.org/guides/gitlab_ci/index.md).
+
+## GitHub Actions
+
+This is a suggested setup, adapted from [`mpz`](https://github.com/olegantonyan/mpz). The reference workflows in [`mpz/.github/workflows`](https://github.com/olegantonyan/mpz/tree/master/.github/workflows) are four files:
+
+| File                            | Trigger                    | Purpose                                  |
+| ------------------------------- | -------------------------- | ---------------------------------------- |
+| `_omnipackage.yml`              | `workflow_call`            | Reusable release pipeline                |
+| `omnipackage-next.yml`          | Push to `master`           | Rolling **next** channel                 |
+| `omnipackage-stable.yml`        | GitHub `release` published | **Stable** channel from a tagged release |
+| `refresh-omnipackage-cache.yml` | Monthly cron + manual      | Re-primes the container image cache      |
+
+The trigger wrappers set when to release. The shared workflow sets how to release. The two channels differ only in which `repositories:` entry they publish to and which `version_extractor` they use.
+
+The split into dev packages on every push to `master` and stable packages on each tagged release is optional. A single workflow that publishes to a single `repositories:` entry works just as well. Drop the wrapper you do not need.
+
+### Install the CLI
+
+Every job needs the `omnipackage` binary. The preferred method is the GitHub Action:
+
+```yaml
+- uses: omnipackage/omnipackage-rs@stable   # @master for master builds
+```
+
+The action works on Ubuntu runners only. It detects the CPU architecture (x86_64 or aarch64) automatically. The channel comes from the pinned ref. `@master` installs the master channel. Any other ref, including a version tag, installs the latest stable. The action has one output, `version`. The workflows below use this.
+
+Alternatively, add the apt repository directly. Use it on non-GitHub CI, or to pin an exact channel:
+
+```yaml
+- name: Install omnipackage
+  run: |
+    echo 'deb https://repositories.omnipackage.org/omnipackage-rs/master/ubuntu_24.04 stable/' | sudo tee /etc/apt/sources.list.d/omnipackage_omnipackage.list
+    curl -fsSL https://repositories.omnipackage.org/omnipackage-rs/master/ubuntu_24.04/stable/Release.key | gpg --dearmor | sudo tee /etc/apt/trusted.gpg.d/omnipackage_omnipackage.gpg > /dev/null
+    sudo apt-get update
+    sudo apt-get install omnipackage
+```
+
+### The shared workflow
+
+`_omnipackage.yml` takes two inputs and runs two jobs:
+
+```yaml
+on:
+  workflow_call:
+    inputs:
+      repository:
+        required: true
+        type: string
+      version_extractor:
+        required: true
+        type: string
+
+jobs:
+  list-distros:
+    runs-on: ubuntu-24.04
+    outputs:
+      distros: ${{ steps.get-distros.outputs.distros }}
+    steps:
+      - uses: omnipackage/omnipackage-rs@stable
+      - uses: actions/checkout@v6
+      - id: get-distros
+        run: echo "distros=$(omnipackage info --list-distros . --format json)" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: [list-distros]
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: omnipackage-${{ inputs.repository }}-${{ matrix.distro }}
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: ${{ fromJson(needs.list-distros.outputs.distros) }}
+    steps:
+      - uses: omnipackage/omnipackage-rs@stable
+      - uses: actions/checkout@v6
+      - run: echo "${{ secrets.OMNIPACKAGE_DOTENV }}" > .env
+      - run: omnipackage release . --build-dir $RUNNER_TEMP --repository "${{ inputs.repository }}" --distros "${{ matrix.distro }}" --version-extractor "${{ inputs.version_extractor }}" --image-cache github
+```
+
+Field notes:
+
+- `list-distros` emits a JSON array of distro IDs that `fromJson()` expands into the `release` matrix. If you add a build target to `config.yml`, the matrix widens automatically.
+- `concurrency.group` keyed on `(repository, distro)` with `cancel-in-progress: false` queues same-channel runs, so they do not race. Concurrent writers corrupt repository metadata (`Release`, `Packages.gz`, `repodata/`).
+- `fail-fast: false` lets one distro's failure leave the other distros' packages published.
+- `--image-cache github` references the `image_caches:` entry below.
+
+### Stable vs next triggers
+
+Two thin wrappers pick *when* and *which channel*.
+
+**Next**: `omnipackage-next.yml` runs on every push to `master`:
+
+```yaml
+name: Release packages - next
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+
+jobs:
+  run:
+    uses: ./.github/workflows/_omnipackage.yml
+    secrets: inherit
+    with:
+      repository: "Linux packages - next"
+      version_extractor: "git"
+```
+
+`version_extractor: "git"` derives a unique, monotonic version from the commit. Swap `push:` for `workflow_run:` to publish only from green CI commits.
+
+**Stable**: `omnipackage-stable.yml` runs only when a GitHub release is published:
+
+```yaml
+name: Release packages - stable
+
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+jobs:
+  run:
+    uses: ./.github/workflows/_omnipackage.yml
+    secrets: inherit
+    with:
+      repository: "Linux packages - stable"
+      version_extractor: "stable"
+```
+
+Drafts and pre-releases do not trigger. `version_extractor: "stable"` reads the version from the GitHub release tag. For alternatives, see [version_extractors](https://docs.omnipackage.org/configuration/version_extractors/index.md). Both wrappers also accept `workflow_dispatch` for re-runs without a new tag.
+
+`secrets: inherit` is required. Without it, `OMNIPACKAGE_DOTENV` is not visible to the called workflow.
+
+### Prime the image cache
+
+Without a primed cache, every release rebuilds each per-distro container from scratch (minutes per distro). With a cache, `build` starts from a registry pull.
+
+`refresh-omnipackage-cache.yml` re-primes monthly and on demand. It has the same `list-distros` job. The second job swaps `release` for `prime`:
+
+```yaml
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '44 6 1 * *'
+
+permissions:
+  packages: write
+
+jobs:
+  # list-distros: same as _omnipackage.yml
+
+  image_cache:
+    needs: [list-distros]
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: ${{ fromJson(needs.list-distros.outputs.distros) }}
+    steps:
+      - uses: omnipackage/omnipackage-rs@stable
+      - uses: actions/checkout@v6
+      - run: echo "${{ secrets.OMNIPACKAGE_DOTENV }}" > .env
+      - run: omnipackage prime . --image-cache github --distros "${{ matrix.distro }}"
+```
+
+- `permissions: packages: write` lets `GITHUB_TOKEN` push images to GHCR. The default is read-only.
+- `cron: '44 6 1 * *'` runs 06:44 UTC on the 1st of each month. Off-the-hour minutes avoid scheduler throttling.
+- When distro base images receive security updates, the `setup` script changes, or the toolchain in `setup` changes, re-prime the cache. The monthly cron catches the first case. For the other cases, trigger the workflow manually.
+
+This is the matching `image_caches:` entry:
+
+```yaml
+image_caches:
+  - name: github
+    provider: registry
+    image_tag: omnipackage-cache
+    registry:
+      url: ghcr.io
+      namespace: ${GITHUB_REGISTRY_NAMESPACE}
+      username: ${GITHUB_REGISTRY_USERNAME}
+      password: ${GITHUB_REGISTRY_PASSWORD}
+```
+
+The three `GITHUB_REGISTRY_*` environment variables come from the `.env` blob.
+
+### Secrets
+
+`OMNIPACKAGE_DOTENV` is a convenience. Paste the entire local `.env` into one multi-line GitHub Actions secret. Write it back verbatim in CI. You then rotate secrets in one place. The plain pattern works equally well: one secret per environment variable, exposed through `env:` on the step. You can mix the two patterns.
+
+`.env` lives in `$GITHUB_WORKSPACE` and is discarded with the runner. It is not uploaded as an artifact. The build container cannot see it unless `config.yml` explicitly maps it.
+
+# GitLab CI
+
+On a privileged GitLab runner, OmniPackage works the same way as on your machine. The job container has podman. OmniPackage starts one container per distro inside it with `podman run --mount ...`. You do not need a special runtime or a Docker-in-Docker service.
+
+## Requirements
+
+- **Privileged jobs.** On a self-hosted runner, set `privileged = true` under `[runners.docker]` (or `[runners.kubernetes]`) in `config.toml`. GitLab.com hosted Linux runners already allow privileged jobs, because they support Docker-in-Docker.
+- **A job image with podman.** The examples use `quay.io/podman/stable`. It has `curl`, and it stores containers in the `/var/lib/containers` volume, so nested containers work.
+
+With the **shell executor** on a host that has podman or docker, you need neither. Remove `image:`. Then run the same commands.
+
+## Pipeline
+
+```
+flowchart LR
+    G["generate"] -->|release.yml| R["release child pipeline<br/>one job per distro"]
+    G -->|prime.yml| P["prime child pipeline<br/>one job per distro"]
+    P -->|push| REG[("GitLab Container Registry")]
+    REG -.->|pull| R
+    R -->|upload| S3[("S3 repository")]
+```
+
+The `generate` job reads `builds:` with `omnipackage info --list-distros`. It writes a child pipeline with one job per distro. This works like the GitHub Actions matrix: when you add a build target to `config.yml`, you get a new job.
+
+`.gitlab-ci.yml`:
+
+```yaml
+include:
+  - local: .gitlab/omnipackage.yml
+
+variables:
+  OMNIPACKAGE_REPOSITORY: My packages
+  OMNIPACKAGE_IMAGE_CACHE: ""
+
+workflow:
+  rules:
+    - if: $CI_COMMIT_TAG
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - if: $CI_PIPELINE_SOURCE == "web"
+
+stages: [generate, run]
+
+generate:
+  extends: .omnipackage
+  stage: generate
+  script:
+    - |
+      for kind in release prime; do
+        echo "include: [{local: .gitlab/omnipackage.yml}]" > "$kind.yml"
+        for distro in $(omnipackage info . --list-distros); do
+          printf '%s:%s:\n  extends: .omnipackage-%s\n  variables:\n    DISTRO: "%s"\n' "$kind" "$distro" "$kind" "$distro" >> "$kind.yml"
+        done
+      done
+  artifacts:
+    paths: [release.yml, prime.yml]
+
+release:
+  stage: run
+  needs: [generate]
+  trigger:
+    include:
+      - artifact: release.yml
+        job: generate
+    strategy: depend
+  rules:
+    - if: $CI_PIPELINE_SOURCE != "schedule"
+
+prime:
+  stage: run
+  needs: [generate]
+  trigger:
+    include:
+      - artifact: prime.yml
+        job: generate
+    strategy: depend
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - if: $CI_PIPELINE_SOURCE == "web"
+      when: manual
+      allow_failure: true
+```
+
+`.gitlab/omnipackage.yml` has the job templates for both child pipelines:
+
+```yaml
+.omnipackage:
+  image: quay.io/podman/stable
+  before_script:
+    - curl -fsSL https://repositories.omnipackage.org/omnipackage-rs/stable/install.sh | sh -s -- -y
+
+.omnipackage-release:
+  extends: .omnipackage
+  resource_group: omnipackage-$DISTRO
+  script:
+    - omnipackage release . --repository "$OMNIPACKAGE_REPOSITORY" --distros "$DISTRO" ${OMNIPACKAGE_IMAGE_CACHE:+--image-cache "$OMNIPACKAGE_IMAGE_CACHE"}
+
+.omnipackage-prime:
+  extends: .omnipackage
+  script:
+    - omnipackage prime . --image-cache gitlab --distros "$DISTRO"
+```
+
+For `fedora_42`, the release child pipeline gets this job:
+
+```yaml
+release:fedora_42:
+  extends: .omnipackage-release
+  variables:
+    DISTRO: "fedora_42"
+```
+
+Notes:
+
+- **Triggers.** Tags and manual runs ("Run pipeline") release packages. Schedules only prime the image cache. If you need other triggers, change `workflow:rules`. For example, to publish every push to the default branch, add `$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH` and a separate `repositories:` entry. This is like the [GitHub setup](https://docs.omnipackage.org/guides/cicd/#stable-vs-next-triggers).
+- **`resource_group`** runs only one release job per distro at a time, even across pipelines. This is like the GitHub concurrency group. Two jobs that write to the same repository at the same time break its metadata.
+- **Variables.** GitLab passes top-level `variables:` to child pipelines. Set `OMNIPACKAGE_REPOSITORY` and `OMNIPACKAGE_IMAGE_CACHE` once, in `.gitlab-ci.yml`.
+- **Architecture.** OmniPackage builds packages for the runner's CPU. For aarch64, use runner tags (for example `saas-linux-small-arm64`), the `stable-aarch64` install URL, and a separate `repositories:` entry. Arch and Manjaro are x86_64 only.
+- **Storage errors.** If podman fails with overlay mount errors, add `STORAGE_DRIVER: vfs` to `.omnipackage`. It is slower, but it works on any filesystem.
+
+## Image cache on GitLab Container Registry
+
+```yaml
+image_caches:
+  - name: gitlab
+    provider: registry
+    image_tag: omnipackage-cache
+    registry:
+      url: "${CI_REGISTRY}"
+      namespace: "${CI_PROJECT_PATH}"
+      username: "${CI_REGISTRY_USER}"
+      password: "${CI_REGISTRY_PASSWORD}"
+```
+
+The images are `$CI_REGISTRY_IMAGE/<distro_id>:omnipackage-cache`. GitLab sets all four variables in every job. The job token can push to and pull from the project's own registry. The namespace must be lowercase. If your project path has capital letters, write the namespace by hand.
+
+Steps:
+
+1. Run the pipeline once with an empty `OMNIPACKAGE_IMAGE_CACHE`. Release jobs start from plain distro images and run `setup` themselves.
+1. Run **prime**. Start a pipeline manually. Then run the `prime` job. Alternatively, add a schedule. Once a month is enough. When `build_dependencies` or `before_build_script` change, prime again. See [`prime`](https://docs.omnipackage.org/cli/prime/index.md).
+1. Set `OMNIPACKAGE_IMAGE_CACHE: gitlab`. Release jobs now pull the cached images and skip `setup`.
+
+## Secrets
+
+Store secrets as masked [CI/CD variables](https://docs.gitlab.com/ci/variables/) in Settings → CI/CD → Variables. You need the GPG key and the S3 credentials. Create the key with `omnipackage gpg generate --format base64`: the output is one line, so GitLab can mask it. `${...}` in `config.yml` reads environment variables first, so you do not need a `.env` file. Child pipelines get project variables automatically. If you release from unprotected branches or tags, do not mark the variables as protected.
+
+# Best practices
+
+This page gives conventions that make OmniPackage-built packages behave well on the distros they target. OmniPackage does not enforce them. They are guidance from production packaging.
+
+## Add one repository, install works
+
+This is the contract with the user: **a user adds your OmniPackage repository and nothing else, and `apt install <your-package>` or `dnf install <your-package>` resolves cleanly. The repositories that the distro ships with supply every runtime dependency.** The user does not need third-party repositories (for example PPAs or Copr) or manual `.deb` downloads for a transitive dependency.
+
+That contract is what keeps the generated `install.html` a four-line snippet instead of a small howto. Everything else on this page is a result of this contract.
+
+## One project per repository
+
+Host a single project per OmniPackage repository. The generated install flow assumes it, and the user experience falls apart otherwise.
+
+`install.html` ends in `apt install <your-package>`. It names one package, so there is no ambiguity. If you stack unrelated projects into one bucket, this breaks in one of two ways:
+
+- **Audiences that do not overlap.** Users who add your repository see package names they do not recognize. Every `apt search` hit becomes "what is this, and why is it on my system?" The trust signal of a focused repository is gone.
+- **Audiences that overlap.** Users who install more than one of your projects hit a duplicate-source warning. To prevent it, the install page for project B must detect that project A's repository is already configured and skip the add step. To do that portably for each package manager (`apt`, `dnf`, `zypper`, `pacman`), the install snippet needs extra shell logic. The snippet does not currently carry this logic.
+
+"Add this repository, then pick from the list" may come in a future release. Until then, keep one project per repository. You can share the bucket itself. Use a distinct [`path_in_bucket`](https://docs.omnipackage.org/configuration/repositories/index.md) per project to isolate each repository tree. Separate buckets work too but are not required.
+
+Some users prefer not to have many third-party repositories on their system. But the trust decision is per-source, not per-package. The system-side cost of three small focused repositories is approximately the same as the cost of one large repository.
+
+## Runtime dependencies must come from the distro's standard repositories
+
+Every package in `runtime_dependencies` must resolve from the distro's default repositories. This also applies to every shared library that the binary links at run time. On Debian, these are `main`. On Ubuntu, these are `main` and `universe`. On other distros (for example Fedora, openSUSE, AlmaLinux, and Rocky), these are the default repositories. Those are the repositories every install of the distro already has configured.
+
+This is a feature, not a constraint. A dependency on `libssl` or `qt6-base` resolves instantly, picks up security updates through `apt upgrade` or `dnf upgrade`, and adds nothing to your package's disk footprint.
+
+This has two consequences:
+
+- **Pick library versions available across your distro matrix.** If you list `qt6` on a distro that only ships `qt5`, the package will not install. To fix this, narrow the supported distros or carry a per-distro variant with [per-distro custom variables](https://docs.omnipackage.org/guides/templates/#custom-per-distro-variables). [`mpz`](https://github.com/olegantonyan/mpz) builds Qt5 on older distros and Qt6 on newer ones. Distro lifetimes filter further. Do not work around a version that exists only on an EOL release.
+- **Do not bundle what the distro already ships.** If the distro provides `libcurl` or `zlib`, a vendored copy wastes space and pins you to the version you bundled. A CVE in that library stays unpatched until *you* cut a new release.
+
+## When a dependency isn't available, static-link it
+
+OmniPackage is not a distro. You publish your own repository, maintain only your own packages, and nobody downstream recompiles against your shared libraries. That changes the rules.
+
+Distro packaging policies (for example Debian Policy, Fedora Packaging Guidelines, and openSUSE's) generally forbid bundled or statically-linked third-party libraries. They require everything to link against system shared libraries. That rule exists because the distro maintains the entire dependency graph: one `libfoo` security update flows to every consumer at once. Bundled copies break that guarantee.
+
+You do not ship into that graph. So the rule relaxes from a requirement to a recommendation. **If the distro has the shared library, prefer it. If it does not, static-link the library.**
+
+Static linkage is the correct choice in these cases:
+
+- **Library missing from one distro in your matrix.** If Debian 12 does not ship a recent enough `libfmt`, statically link `libfmt` into the one Debian 12 build. This is a better trade than to drop Debian 12. Everywhere else still uses the system shared library.
+- **Library too old on one distro.** The shape is the same. Your code needs `libfoo >= 11`, but Ubuntu 22.04 has `libfoo 9`. Static-link `libfoo` only on Ubuntu 22.04. Use the shared `libfoo` everywhere else. See [`mpz`](https://github.com/olegantonyan/mpz) for the same pattern applied to Qt5 and Qt6 build flags.
+- **Languages that static-link by default.** Rust and Go produce static binaries against their own crates and packages as a matter of course. That is idiomatic, so do not fight it. Typically, only `libc` and a small set of system libraries remain dynamic. Those *should* stay dynamic so they pick up distro security updates.
+
+In practice this is a narrow exception, not a blanket policy. Most of the dependency list still points at distro-shipped packages. You static-link one or two libraries on the specific distros that need it. If you static-link *most* dependencies on *most* distros, look at the setup again. Usually the distro matrix is wrong, or the library choice is.
+
+## `before_build_script` is for build-time tools, not runtime dependencies
+
+When a distro's compiler or toolchain is too old, use [`before_build_script`](https://docs.omnipackage.org/configuration/builds/index.md). This shell script runs inside the build container before the package build. Typically, it installs a newer toolchain. For example, you can pull a current Rust with `rustup`, install a recent Node with `nvm`, or drop in a newer CMake from upstream. [`omnipackage-rs`](https://github.com/omnipackage/omnipackage-rs) does this on older distros and uses distro-packaged Rust on newer ones.
+
+The key distinction: `before_build_script` provisions the **build environment**, not the **user's machine**. OmniPackage discards everything that the script installs, together with the container, after the build. The produced `.deb`, `.rpm`, or `.pkg.tar.zst` must still satisfy the rule above: every runtime dependency must come from the distro's standard repositories.
+
+So: use `before_build_script` freely for a modern toolchain. Do not use it to paper over a runtime dependency you cannot satisfy. The result is a package that builds and installs but fails to launch, because the build-time `libfoo` is not on the user's machine. If a runtime library is not in the distro's standard repositories, static-link it (above) instead.
+
+## Test the installed package, not just the build
+
+A successful `omnipackage release` means the package built and the repository signed cleanly. It does not mean the package *installs and runs* on a fresh system. Build hosts have headers, build tools, and prior dependency installations that production user machines do not. Some packages depend on a `-devel` or `-dev` package by mistake, or link a `before_build_script`-installed library. Such a package builds fine. For the first user who tries it, it fails on `apt install` or at first launch.
+
+[`omnipackage portal`](https://docs.omnipackage.org/cli/portal/index.md) provides the correct environment: an interactive root shell in the plain distro base image. It does not apply `setup`, and it discards the container on `exit`. Before you announce a release, do these steps at least once per distro:
+
+1. Open a portal for the distro.
+1. Paste the snippet from your generated `install.html`. It adds your published repository and runs `apt install <your-package>` (or `dnf install`, `zypper install`, or `pacman -S`).
+1. Run the binary.
+
+## Trust is in the developer, not the channel
+
+When you ship a third-party repository, answer this question first: "Why should a user trust me as the package provider?"
+
+The trust decision is not about the distribution channel. Users trust *you*, the developer, or they do not. If they trust you, they will use a language package manager (`cargo install`, `npm install`, `pip install`), run your `curl | sh`, or add your repository. If they do not, none of those work either.
+
+OmniPackage changes nothing here. It is open source ([`omnipackage-rs`](https://github.com/omnipackage/omnipackage-rs)) and only drives the standard Linux packaging tools: `rpmbuild`, `debuild`, `makepkg`, `gpg`, and `createrepo_c`. The `.deb`, `.rpm`, or `.pkg.tar.zst` contains your code, your build script, and your dependencies. The GPG key and the bucket are yours. OmniPackage generates the install page from your configuration.
+
+# Troubleshooting
+
+OmniPackage builds every package in a clean per-distro container. As a result, problems that never appear in a local build surface here: absent distro packages, private headers, and foreign-arch binaries. Match the message in your build log to a fix below. For the build patterns these fixes refer to, see [Build recipes](https://docs.omnipackage.org/guides/build_recipes/index.md).
+
+## Dependencies and packaging
+
+| Symptom in the build log                                                           | Cause                                                                                                                                                                 | Fix                                                                                                                                                                                                                                                            |
+| ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Failed to find required Qt component "…Private"`                                  | The project or a bundled library uses Qt private headers. The base `*-devel` package omits them. Locally, this is often only a warning.                               | Add the private-headers package to `build_dependencies`. See the [Qt6 map](https://docs.omnipackage.org/guides/build_recipes/#qt6-dependencies).                                                                                                               |
+| `Installed (but unpackaged) file(s) found` (rpm)                                   | `cmake --install` ran a bundled library's own install rules (headers, `.a`, cmake config).                                                                            | Install only your own [component](https://docs.omnipackage.org/guides/build_recipes/#cmake-and-qt): `cmake --install _build --component myapp`.                                                                                                                |
+| deb: `missing find_package for IMPORTED target`, or the fetched targets are absent | `dh_auto_configure` forces `-DFETCHCONTENT_FULLY_DISCONNECTED=ON`, which blocks CPM and FetchContent.                                                                 | Drive `cmake` directly in `debian/rules`. See [CMake and Qt](https://docs.omnipackage.org/guides/build_recipes/#cmake-and-qt).                                                                                                                                 |
+| `No provider of '<pkg>'` (dnf, zypper) · `Unable to locate package` (apt)          | The package name is wrong for that distro family.                                                                                                                     | Look up the real name ([below](#find-the-correct-package-name)). Then fix the family anchor.                                                                                                                                                                   |
+| The app cannot load its own `libfoo.so` at runtime (Fedora, openSUSE, EL, Mageia)  | The project hardcodes `install(DESTINATION lib)`. The libraries land in `/usr/lib`, not the `lib64` loader path.                                                      | Relocate `/usr/lib/*` → `%{_libdir}` in the spec. See [CMake and Qt](https://docs.omnipackage.org/guides/build_recipes/#cmake-and-qt).                                                                                                                         |
+| `dpkg-shlibdeps: no dependency information found for …/libfoo.so`                  | A private or unversioned internal library has no shlibs entry.                                                                                                        | Add `override_dh_shlibdeps:` with `--ignore-missing-info`. rpm needs nothing. See [CMake and Qt](https://docs.omnipackage.org/guides/build_recipes/#cmake-and-qt).                                                                                             |
+| Runtime: `<Type> is not a type` · `module "QtQuick.X" is not installed` · blank UI | A dlopened QML module or the SVG plugin is not a dependency, because these are not auto-detected. Or the app uses a private module that a newer Qt no longer exposes. | List the module in `runtime_dependencies`. See the [QML map](https://docs.omnipackage.org/guides/build_recipes/#qt6-dependencies). If it is an app bug, [patch the staged source](https://docs.omnipackage.org/guides/build_recipes/#patch-the-staged-source). |
+| Wrong or empty `version` in the package                                            | The version_extractor regex didn't match.                                                                                                                             | The regex runs over the whole file. Use one capture group and a unique prefix like `project(`. See [version_extractors](https://docs.omnipackage.org/configuration/version_extractors/index.md).                                                               |
+| `add_subdirectory … does not contain a CMakeLists.txt`, empty `libs/<sub>`         | The Git submodules are not initialized. OmniPackage stages the working tree verbatim.                                                                                 | Run `git submodule update --init --recursive` before you build. `--recursive` is necessary for nested submodules.                                                                                                                                              |
+| `unzip: not found` (or another tool) mid-build, but local builds are fine          | A bundled dependency's build step shells out to a helper present on one base image but not another.                                                                   | Add the tool to `build_dependencies` for every family.                                                                                                                                                                                                         |
+| Local `cmake` or `make` succeeds, but the container build fails                    | The container lacks packages your machine has (private headers, newer Qt).                                                                                            | This is expected. Always validate with a real `omnipackage build`, not a local configure.                                                                                                                                                                      |
+| Build host reboots or processes are OOM-killed                                     | Concurrent builds and/or full `make -j` or `cmake --build --parallel` exhaust RAM. Qt is heavy.                                                                       | Build one distro at a time locally. Keep parallelism for CI.                                                                                                                                                                                                   |
+| `dpkg: command not found` when you inspect a `.deb`                                | The build host isn't Debian.                                                                                                                                          | Read the `.deb` with `ar`+`tar`. See [Verifying a built package](https://docs.omnipackage.org/guides/build_recipes/#verify-a-built-package).                                                                                                                   |
+| `bogus date in %changelog` (rpm)                                                   | The weekday doesn't match the date.                                                                                                                                   | Use a real weekday (`date -d 2026-06-01 +%a`).                                                                                                                                                                                                                 |
+| Dependency install 404s on an end-of-life release                                  | Archived base-image repositories no longer resolve.                                                                                                                   | Drop EOL distros from `builds:`.                                                                                                                                                                                                                               |
+| `mageia_cauldron`: metadata 404 on all mirrors                                     | The checksums of the rolling repository are out of sync. Your configuration is not the cause.                                                                         | Retry later, or drop `mageia_cauldron`.                                                                                                                                                                                                                        |
+
+## Electron and Node
+
+| Symptom in the build log                                                               | Cause                                                                                                                                                            | Fix                                                                                                                                                                                                |
+| -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| openSUSE Tumbleweed: `curl`, `wget`, or `zypper` → `undefined symbol: ngtcp2_crypto_*` | When `curl` or `wget` is in `build_dependencies`, the install upgrades `libcurl-mini4` to a skewed `libcurl4`. This breaks every libcurl tool, including zypper. | Remove `curl` and `wget` from the openSUSE `build_dependencies`. The base image's curl already works for nvm.                                                                                      |
+| rpm: `nothing provides 'libX.so()(64bit)'` (libffmpeg, libnss3, a musl `libc.so`…)     | Bundled private libraries are needed by **unversioned** soname with no Provides.                                                                                 | Exclude them with `%global __requires_exclude ^.+\\.so\\(\\)\\(64bit\\)$`. Prune foreign prebuilts. See [Electron and Node](https://docs.omnipackage.org/guides/build_recipes/#electron-and-node). |
+| `__requires_exclude` strips real dependencies, or has no effect                        | The spec parser eats one backslash, so a single `\(` matches every soname.                                                                                       | Use **double** backslashes: `\\.so\\(\\)`.                                                                                                                                                         |
+| `/usr/bin/strip: Unable to recognise the format … arm64.node`                          | rpm's strip pass hit a foreign-arch prebuilt binary that a dependency bundles.                                                                                   | For rpm, add `%define __os_install_post %{nil}`. For deb, add an empty `override_dh_strip:`. Prune foreign prebuilts.                                                                              |
+| `fatal error: source_location: No such file or directory`                              | A native module needs C++20 `<source_location>` (libstdc++ ≥ gcc 11). The compiler is older.                                                                     | Add a versioned gcc ≥ 11. Symlink it in `before_build_script`. As an alternative, drop the distro.                                                                                                 |
+| `unrecognized command line option '-std=gnu++20'`                                      | The default compiler is older than gcc 10.                                                                                                                       | Use the same fix as above.                                                                                                                                                                         |
+
+## pacman and Arch
+
+| Symptom in the build log                                                            | Cause                                                                                 | Fix                                                                                                         |
+| ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `undefined symbol: aws_lc_*_SHA512` and other prebuilt C and asm link errors        | makepkg enables LTO by default, which can't link prebuilt objects.                    | Add `options=('!lto')` to the PKGBUILD.                                                                     |
+| `bundle: command not found` in `package()`                                          | Arch's `ruby` ships no bundler executable.                                            | Run `gem install --user-install --no-document bundler`. Add `$(ruby -e 'puts Gem.user_dir')/bin` to `PATH`. |
+| Manjaro: `lib*.so.N: cannot open shared object` when you install build dependencies | A bare `pacman -Sy <pkg>` is a partial upgrade against a base image that lags behind. | Always use `pacman -Syu`. OmniPackage's setup already does. This only bites in your own pacman commands.    |
+
+## Find the correct package name
+
+When a build aborts at the dependency install, the package name is wrong for that family. Open a shell in the plain base image. Then search:
+
+```sh
+omnipackage portal opensuse_tumbleweed   # zypper se -s qt6 | grep -i 5compat
+omnipackage portal fedora_42             # dnf provides '*/Qt6GuiPrivateConfig.cmake'
+omnipackage portal debian_13             # apt-get update && apt-cache search qt6-.*private
+omnipackage portal arch                  # pacman -Ss qt6   (base-devel is preinstalled)
+```
+
+Note
+
+Family names diverge in unexpected ways. openSUSE's Core5Compat package is `qt6-qt5compat-devel` (same as Fedora), **not** `qt6-core5compat-devel`.
+
+The full per-family Qt6 list is in [Build recipes → Qt6 dependencies](https://docs.omnipackage.org/guides/build_recipes/#qt6-dependencies).
+# Configuration
+
+# Configuration
+
+OmniPackage reads `.omnipackage/config.yml` from the project root. This section documents every top-level key.
+
+## Top-level keys
+
+| Key                                                                                              | Required | Purpose                                                   |
+| ------------------------------------------------------------------------------------------------ | -------- | --------------------------------------------------------- |
+| [`version_extractors`](https://docs.omnipackage.org/configuration/version_extractors/index.md)   | yes      | How to get the package version                            |
+| [`builds`](https://docs.omnipackage.org/configuration/builds/index.md)                           | yes      | Per-distro build configuration                            |
+| [`repositories`](https://docs.omnipackage.org/configuration/repositories/index.md)               | no       | Where to publish built packages                           |
+| [`image_caches`](https://docs.omnipackage.org/configuration/image_caches/index.md)               | no       | Cached container images to speed up builds                |
+| [`secrets`](https://docs.omnipackage.org/configuration/secrets/index.md)                         | no       | Environment-variable substitution into `config.yml`       |
+| [`ignore_source_files`](https://docs.omnipackage.org/configuration/ignore_source_files/index.md) | no       | Patterns for files to exclude from the staged source tree |
+
+## Environment substitution
+
+Any string in `config.yml` can reference an environment variable as `${VAR}`. OmniPackage does not recognize `$VAR` or default values. The process environment has priority over `.env`. OmniPackage reads `.env` from the current directory. To use a different file, add `--env-file <path>`. A variable defined in neither becomes an empty string. OmniPackage reads only the variables that `config.yml` references.
+
+A `.env` file is the recommended default. It keeps every value in one place, and you can use it locally and as a single CI secret. In CI you can also pass values directly through the runner's environment, which makes per-secret rotation easier. The two styles mix freely.
+
+For a minimal complete configuration, see the [`c_makefile` example](https://github.com/omnipackage/examples/blob/master/c_makefile/.omnipackage/config.yml).
+
+# `builds`
+
+Each entry in `builds:` is one build target: one package build for one distro. A project that ships to Debian 12 and Fedora 40 has two `builds` entries. Typically, YAML anchors deduplicate them so that shared fields live in one place.
+
+## Keys per build entry
+
+| Key                        | Required    | Description                                                                                                                                                                                                                                                |
+| -------------------------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `distro`                   | yes         | Distro ID. See [Supported distros](https://docs.omnipackage.org/distros/index.md). OmniPackage skips unknown IDs at build time without a message                                                                                                           |
+| `package_name`             | yes         | Name of the `.rpm`, `.deb`, or `.pkg.tar.zst` package that the build produces                                                                                                                                                                              |
+| `maintainer`               | yes         | `Name <email>`. OmniPackage writes it to the `Maintainer:` field of the spec or control file and to the changelog entries                                                                                                                                  |
+| `homepage`                 | yes         | Project URL. OmniPackage writes it to the spec `URL:` field and the DEB `Homepage:` field                                                                                                                                                                  |
+| `description`              | yes         | Short package description                                                                                                                                                                                                                                  |
+| `build_dependencies`       | no          | Distro package names installed in the container before the build. **Names differ per distro family** (`qt6-base-dev` on Debian, `qt6-qtbase-devel` on Fedora). This is the primary reason for per-family anchors                                           |
+| `runtime_dependencies`     | no          | Distro package names declared as runtime dependencies. Most projects need few or none. See below                                                                                                                                                           |
+| `before_build_script`      | no          | Path (relative to the source directory) to a shell script that runs inside the container before the package build. For example, use it to install a toolchain that isn't in the distro repositories                                                        |
+| `rpm.spec_template`        | RPM only    | Path (relative to the source directory) to a `.spec.liquid` file. Required for RPM-format distros                                                                                                                                                          |
+| `deb.debian_templates`     | DEB only    | Path (relative to the source directory) to a directory of `debian/*.liquid` files. Required for DEB-format distros                                                                                                                                         |
+| `pacman.pkgbuild_template` | pacman only | Path (relative to the source directory) to a `PKGBUILD.liquid` file. Required for pacman-format distros (Arch, Manjaro)                                                                                                                                    |
+| *(custom fields)*          | no          | Arbitrary scalar values (string, bool, int, float) that OmniPackage passes straight into the template context. OmniPackage does not support arrays or objects. See [Templates](https://docs.omnipackage.org/guides/templates/#custom-per-distro-variables) |
+
+OmniPackage reads only the `rpm:`, `deb:`, or `pacman:` block that matches the distro's package format, so each build entry needs the block for its format. Usually, you define them once with a YAML anchor (see below) and do not repeat them.
+
+OmniPackage ignores unknown top-level keys in `config.yml` without a message. This lets the anchor pattern below work cleanly.
+
+### When `runtime_dependencies` is needed
+
+Rarely. During the package build, `rpmbuild` and `dpkg-shlibdeps` scan the linked libraries of the built binaries. They automatically add the distro packages that provide these libraries as dependencies, so the package already declares everything that it links against dynamically.
+
+Explicit entries matter for:
+
+- **`dlopen`-loaded libraries.** They are not in `DT_NEEDED`, so the build-time scanner cannot see them. List everything that the package loads by name at runtime (plugins, optional codecs, GPU backends).
+- **Non-library runtime requirements.** These include external tools that the package shells out to (`gpg`, `ffmpeg`, `podman`). They also include data-only packages, fonts, and themes.
+- **Choice between alternatives.** If more than one distro package can satisfy the same need (for example, `podman` or `docker`), declare the alternation explicitly. See the syntax below.
+
+### `runtime_dependencies` syntax
+
+Each entry is a plain distro package name like `gpg` or `libqt5multimedia5-plugins`. This is sufficient for most projects. Strings pass through verbatim into the rendered spec or control file, so use the syntax that the target distro's package format understands.
+
+If more than one distro package can satisfy the same need, use an OR-alternative form. DEB uses pipe-OR (`pkg | other-pkg`). RPM uses rich-dependency syntax (`(pkg or other-pkg)`). If a single distro package provides what you want, write its name as a plain string.
+
+```yaml
+# Typical case: plain package names
+runtime_dependencies: [gpg, ffmpeg]
+
+# Alternation: only when either provider is acceptable
+runtime_dependencies: ["podman | docker", gpg]              # DEB target
+runtime_dependencies: ["(podman or docker)", gpg]           # RPM target
+```
+
+## Remove duplication with YAML anchors
+
+Without anchors, a project that ships to ten distros repeats `package_name`, `maintainer`, `homepage`, `description`, and the template paths ten times. With anchors, each build entry shrinks to one or two lines.
+
+A typical layout has three layers: **common** (shared across every build), **per-format** (RPM or DEB, plus template paths), and **per-distro-family** (where dependency lists diverge):
+
+```yaml
+common: &common
+  package_name: my-app
+  maintainer: "You <you@example.com>"
+  homepage: https://example.com
+  description: A short description
+
+rpm: &rpm
+  <<: *common
+  rpm:
+    spec_template: ".omnipackage/my-app.spec.liquid"
+
+deb: &deb
+  <<: *common
+  deb:
+    debian_templates: ".omnipackage/deb"
+
+pacman: &pacman
+  <<: *common
+  build_dependencies: [gcc, make, cmake]
+  pacman:
+    pkgbuild_template: ".omnipackage/PKGBUILD.liquid"
+
+debian_family: &debian_family
+  build_dependencies: [build-essential, cmake]
+  <<: *deb
+
+fedora_family: &fedora_family
+  build_dependencies: [gcc, make, cmake]
+  <<: *rpm
+
+builds:
+  - distro: "debian_12"
+    <<: *debian_family
+  - distro: "debian_13"
+    <<: *debian_family
+  - distro: "ubuntu_24.04"
+    <<: *debian_family
+  - distro: "fedora_42"
+    <<: *fedora_family
+  - distro: "almalinux_9"
+    <<: *fedora_family
+  - distro: "arch"
+    <<: *pacman
+  - distro: "manjaro"
+    <<: *pacman
+```
+
+Syntax notes:
+
+- `&name` defines an anchor. `*name` references it.
+- `<<:` is YAML's merge key. It copies every key from the referenced mapping into the current one. Keys defined explicitly on the entry override merged values.
+- Anchors chain transitively: `*debian_family` merges `*deb`, which merges `*common`, so each `builds` entry inherits everything up the chain.
+- The top-level keys `common:`, `rpm:`, `deb:`, `pacman:`, `debian_family:`, and `fedora_family:` are YAML scratch space for anchors. They are not OmniPackage configuration. The parser reads only `version_extractors:`, `builds:`, `repositories:`, `image_caches:`, `secrets:`, and `ignore_source_files:`.
+- Arch and Manjaro share one `*pacman` anchor. They use the same package format and the same package names, and both are rolling releases, so they do not need a per-distro split.
+- Per-distro entries can still override any key. For example, one distro can have a different `build_dependencies` list, and older distros can have a `before_build_script`. Explicit keys win over merged ones.
+
+For a multi-format project at scale (Qt5 and Qt6 splits, per-distro CMake flags), see [`mpz/.omnipackage/config.yml`](https://github.com/olegantonyan/mpz/blob/master/.omnipackage/config.yml). For `before_build_script` on older distros only, see [`omnipackage-rs/.omnipackage/config.yml`](https://github.com/omnipackage/omnipackage-rs/blob/master/.omnipackage/config.yml).
+
+## Custom fields
+
+Any field on a build entry beyond the keys above lands in the [template context](https://docs.omnipackage.org/guides/templates/#custom-per-distro-variables) under the same name. Use it for per-distro variation that doesn't fit `build_dependencies` or `runtime_dependencies`: CMake flags, environment exports, feature toggles. Values must be scalars (strings, bools, ints, floats). OmniPackage does not support arrays or nested objects.
+
+```yaml
+- distro: "ubuntu_20.04"
+  build_dependencies: [curl, make, gcc-10]
+  ENV_EXPORTS: "export CC=gcc-10"
+  before_build_script: ".omnipackage/install_rust.sh"
+  <<: *deb
+```
+
+`{{ ENV_EXPORTS }}` expands inside the spec or `debian/rules` template to set up the correct toolchain before the build. Distros that don't set `ENV_EXPORTS` get an empty string, so the same template works everywhere without `{% if %}` guards.
+
+# `version_extractors`
+
+A version extractor produces the version string stamped into the built package. At least one is required. `release` and `build` select one with `--version-extractor <name>`. The first entry is the default.
+
+## Providers
+
+### `file`
+
+Reads a file and applies a regex to extract the version.
+
+```yaml
+version_extractors:
+  - name: version_file
+    provider: file
+    file:
+      file: VERSION
+      regex: '^(.+)$'
+```
+
+### `shell`
+
+Runs a shell command. The trimmed stdout is the version.
+
+```yaml
+version_extractors:
+  - name: git_tag
+    provider: shell
+    shell:
+      command: "git describe --tags --abbrev=0"
+```
+
+### `constant`
+
+Hardcoded version string.
+
+```yaml
+version_extractors:
+  - name: fixed
+    provider: constant
+    constant:
+      version: "1.0.0"
+```
+
+## Failure behavior
+
+An extractor failure stops the command. `file` fails when it cannot read the file, or when the regex is invalid or does not match. The regex runs over the whole file. The version is capture group 1 of the first match. `shell` runs the command with `sh -c` in the project root and fails on a nonzero exit.
+
+# `repositories`
+
+Each entry describes one target where OmniPackage publishes packages. `publish` and `release` select one with `--repository <name>`. If you do not give this option, OmniPackage uses the first entry.
+
+## Common keys
+
+| Key                      | Required | Description                                                                                                                                                                 |
+| ------------------------ | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`                   | yes      | Human-readable identifier for `--repository`                                                                                                                                |
+| `provider`               | yes      | `s3` or `localfs`                                                                                                                                                           |
+| `gpg_private_key_base64` | yes      | Base64-wrapped ASCII-armored private key. Usually `${GPG_KEY}`                                                                                                              |
+| `package_name`           | yes      | Package name rendered into the install page and used as the project slug under `path_in_bucket`                                                                             |
+| `retain_packages`        | no       | Number of previously published packages kept per distro, on top of each new build. The default `0` keeps only the latest build. See [Package retention](#package-retention) |
+
+Extra keys on a repository entry pass through as template variables for the [custom install page](https://docs.omnipackage.org/guides/install_page/#custom-install-page), like [custom fields](https://docs.omnipackage.org/configuration/builds/#custom-fields) on build entries.
+
+## Provider: `localfs`
+
+The `localfs` provider writes the repository tree to a host directory instead of a bucket. The result is the same standard repository, and you do not need S3. Use it for tests, installs on the same machine, and self-hosted repositories.
+
+```yaml
+- name: Local test
+  provider: localfs
+  localfs:
+    path: /tmp/omnipackage-repos
+  gpg_private_key_base64: "${GPG_KEY}"
+```
+
+See [Publish to a local directory](https://docs.omnipackage.org/guides/localfs_repository/index.md) for the files that OmniPackage writes and how to serve them.
+
+## Provider: `s3`
+
+Uploads to an S3 bucket or any S3-compatible storage.
+
+| Key                    | Required | Description                                                                                                                 |
+| ---------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `bucket`               | yes      | Bucket name                                                                                                                 |
+| `endpoint`             | yes      | Full S3 endpoint URL                                                                                                        |
+| `access_key_id`        | yes      | Usually `${...}` from the environment                                                                                       |
+| `secret_access_key`    | yes      | Usually `${...}` from the environment                                                                                       |
+| `region`               | no       | Region string. The default is `auto`. Some providers require it                                                             |
+| `path_in_bucket`       | no       | Subdirectory prefix inside the bucket                                                                                       |
+| `bucket_public_url`    | no       | Public URL base used in the generated install page                                                                          |
+| `force_path_style`     | no       | The default is `false`. For MinIO and some R2 or B2 setups, set `true`                                                      |
+| `cloudflare_zone_id`   | no       | Zone ID to purge after upload. Requires `cloudflare_api_token`. If you set only one of the two keys, OmniPackage ignores it |
+| `cloudflare_api_token` | no       | API token used for the purge. Requires `cloudflare_zone_id`                                                                 |
+
+See [Publish to S3](https://docs.omnipackage.org/guides/s3_repository/index.md) for an end-to-end walkthrough.
+
+## Package retention
+
+`retain_packages` sets how many previously published packages OmniPackage keeps per distro, in addition to the new build. With `retain_packages: 3`, each `publish` or `release` keeps the three most recent `.deb`, `.rpm`, or `.pkg.tar.zst` files per distro, plus the new build. It removes the older files. The default `0` keeps only the latest build.
+
+On each run, before OmniPackage uploads the new package:
+
+1. OmniPackage fetches the existing packages from the target.
+1. OmniPackage keeps the N most recent packages by modification time. It prunes the older packages.
+1. OmniPackage uploads the new package, regenerates the metadata, and deletes the pruned packages from the backend (bucket or local path).
+
+The count is per distro and per package type, and includes nested subdirectories. OmniPackage does not upload the kept packages again.
+
+## Concurrent publishes
+
+If the S3 endpoint supports `If-Match`, OmniPackage updates the [install page files](https://docs.omnipackage.org/guides/install_page/index.md) with conditional writes and retries them on conflict. OmniPackage automatically does a check for `If-Match` support. If the endpoint does not support it, the last writer wins and OmniPackage gives a warning. The repository metadata (`repodata/`, `Packages.gz`, the pacman database) does not have this protection. Run publishes to the same repository one at a time. In GitHub Actions, use a [`concurrency` group](https://docs.omnipackage.org/guides/cicd/#the-shared-workflow).
+
+```yaml
+- name: Releases
+  provider: s3
+  retain_packages: 3
+  s3:
+    bucket: my-bucket
+    endpoint: https://s3.example.com
+  gpg_private_key_base64: "${GPG_KEY}"
+  package_name: myapp
+```
+
+# `image_caches`
+
+Each build target pulls a container image. Image caches store prepared images in a registry or locally. A prepared image is the distro base plus everything that `setup` installs. Later builds start from this snapshot and skip `setup` entirely.
+
+[`prime`](https://docs.omnipackage.org/cli/prime/index.md) fills the cache. `build`, `publish`, and `release` use it with `--image-cache <name>`. If the named cache is configured but not yet primed, the container runtime fails to pull it. Run `prime` first.
+
+## Providers
+
+### `registry`
+
+Push cached images to any OCI-compatible container registry, for example GHCR, Docker Hub, GitLab Registry, or self-hosted Harbor.
+
+```yaml
+image_caches:
+  - name: my-cache
+    provider: registry
+    image_tag: omnipackage-cache
+    registry:
+      url: ghcr.io
+      namespace: myorg
+      username: ${REGISTRY_USER}
+      password: ${REGISTRY_TOKEN}
+```
+
+The full image reference is `<url>/<namespace>/<distro_id>:<image_tag>`, for example `ghcr.io/myorg/fedora_42:omnipackage-cache`. There is one image per distro, and all images use the same `image_tag`.
+
+### `local`
+
+Snapshot the image into the container runtime's local store. This provider uses no registry and pushes no images. Use it for quick local iteration, to skip `setup` on later runs.
+
+```yaml
+image_caches:
+  - name: local
+    provider: local
+    image_tag: omnipackage-cache
+```
+
+## GitHub Container Registry (ghcr.io)
+
+GHCR is free and integrated with GitHub Actions. It is the most common CI target and the most common source of credential confusion. Two cases:
+
+### From GitHub Actions: `GITHUB_TOKEN`
+
+Inside a workflow, the auto-injected `GITHUB_TOKEN` can push to and pull from GHCR. You do not need a PAT. The job must declare write access:
+
+```yaml
+permissions:
+  packages: write
+```
+
+The default for modern repositories is read-only. This is enough to pull but not to push, so `prime` fails without `write`. In the workflow step, pass the values into `.env` so `${...}` substitution in `config.yml` can read them:
+
+```yaml
+- run: |
+    echo "GITHUB_REGISTRY_USERNAME=${{ github.actor }}" >> .env
+    echo "GITHUB_REGISTRY_PASSWORD=${{ secrets.GITHUB_TOKEN }}" >> .env
+    echo "GITHUB_REGISTRY_NAMESPACE=${{ github.repository_owner }}" >> .env
+```
+
+`GITHUB_TOKEN` is ephemeral. Its scope is the workflow run, so you do not need to rotate it.
+
+### Outside Actions (local dev, other CI): Personal Access Token
+
+`GITHUB_TOKEN` only exists inside a GitHub Actions runner. To `prime` from your laptop or other CI, use a **classic Personal Access Token** with `write:packages` and `read:packages` scopes. Fine-grained tokens do not currently cover GHCR. Create it at GitHub → Settings → Developer settings → Personal access tokens → **Tokens (classic)**. Then paste it into your local `.env`:
+
+```sh
+GITHUB_REGISTRY_USERNAME=your-github-username
+GITHUB_REGISTRY_PASSWORD=ghp_xxxxxxxxxxxxxxxxxxxx
+GITHUB_REGISTRY_NAMESPACE=your-github-username   # or an org you have package-write on
+```
+
+The same environment variable names work in both cases. Only the source of the token is different.
+
+### `namespace`: organization or personal account
+
+A GitHub user or an organization owns each GHCR image. `namespace` is whichever one owns the package:
+
+- Personal repository or personal-account `prime`: `namespace` is your GitHub username. In personal-repository workflows, `${{ github.repository_owner }}` resolves to this value.
+- Organization-owned repository: `namespace` is the organization name. The token (`GITHUB_TOKEN` or PAT) needs `packages: write` on the packages of the organization.
+
+If you prime a project from both organization-owned CI and contributor forks, declare two `image_caches:` entries, one per namespace. At run time, select one with `--image-cache <name>`. [`omnipackage-rs/.omnipackage/config.yml`](https://github.com/omnipackage/omnipackage-rs/blob/master/.omnipackage/config.yml) does this with `github` and `github_personal` entries.
+
+## Real-world references
+
+- [`mpz`](https://github.com/olegantonyan/mpz/blob/master/.omnipackage/config.yml): single `github` entry, primed monthly from GitHub Actions with `GITHUB_TOKEN`.
+- [`omnipackage-rs`](https://github.com/omnipackage/omnipackage-rs/blob/master/.omnipackage/config.yml): two entries, `github` and `github_personal`, for organization and contributor-fork workflows.
+
+The related CI setup (`refresh-omnipackage-cache.yml`, `permissions: packages: write`, the step that writes `.env`) is in the [CI/CD integration guide](https://docs.omnipackage.org/guides/cicd/#prime-the-image-cache). For the GitLab Container Registry, see [GitLab CI](https://docs.omnipackage.org/guides/gitlab_ci/#image-cache-on-gitlab-container-registry).
+
+# `secrets`
+
+`secrets:` is a top-level map of name-to-value pairs that need to reach the build but must not appear in `config.yml`. Values typically come from `${...}` substitution so the literal value stays in `.env` or the process environment.
+
+```yaml
+secrets:
+  API_TOKEN: ${API_TOKEN}
+  SENTRY_DSN: ${SENTRY_DSN}
+```
+
+A typical case is a build-time identifier baked into the application, like Sentry's `SENTRY_DSN`. A leak is not catastrophic, but the value should not be in version control. The build must embed it into the binary or into a configuration file that the package ships.
+
+## Where secrets are visible
+
+Each entry in `secrets:` reaches the build through three independent paths.
+
+**1. Environment variables inside the build container.** OmniPackage passes every entry to the container as `-e NAME=value`. Everything that runs inside the container sees the entries as ordinary environment variables (`$API_TOKEN`, `$SENTRY_DSN`). This includes `before_build_script`, the spec `%build` and `%install` scriptlets, and `debian/rules` recipes. It also includes all programs that these scripts run.
+
+**2. The Liquid template context.** OmniPackage also exposes the secrets as a `secrets` object in the template scope:
+
+```liquid
+%post
+echo "SENTRY_DSN={{ secrets.SENTRY_DSN }}" >> /etc/my-app/sentry.env
+```
+
+Substitution happens at render time. OmniPackage writes the rendered spec or control file to disk in the build directory, with the literal value in it. That is fine for ephemeral CI runners. **Do not** template secrets into files that ship inside the package. Anyone who downloads the package can read them.
+
+**3. As `${...}` substitution targets in `config.yml`.** Secrets use the same `${}` expansion as all other values from the environment. After `config.yml` references a secret, it is a plain string in the parsed configuration. The `secrets:` block is what makes it cross into the container in step 1.
+
+## Log redaction
+
+OmniPackage gives every value in `secrets:` to the logger as a redaction term. Everything that OmniPackage prints goes through a substring replace that changes each secret value to `[REDACTED]`. This includes its own progress lines and the stdout and stderr that it captures from the container. If a build script accidentally `echo`s `$API_TOKEN`, the captured line shows up as `[REDACTED]`.
+
+Two caveats:
+
+- **Redaction is a plain substring replace, not a regex or whole-token match.** Short or non-unique secret values can match unrelated text in the log. Use long, unique values.
+- **Redaction only applies to OmniPackage's own log output.** Files written *into* the build keep the literal value, for example a rendered spec that contains `{{ secrets.X }}`. That is what makes them work. Treat the build directory the same way as the GPG key on disk.
+
+## What gets logged at startup
+
+The job variables line at the top of each build shows only the **keys** of the `secrets:` map, never the values:
+
+```text
+starting build for fedora_42, variables: version=1.2.3 current_time_rfc2822=... secrets=[API_TOKEN, SENTRY_DSN]
+```
+
+Use this line to make sure that OmniPackage loaded the correct secrets. The line does not leak their values into CI logs.
+
+# `ignore_source_files`
+
+`ignore_source_files` is a list of patterns that exclude files and directories from the source tree before OmniPackage stages it into the build container. Applies equally to RPM, DEB, and pacman builds.
+
+```yaml
+ignore_source_files:
+  - .git
+  - .env
+  - .DS_Store
+  - "*.log"
+  - /build
+  - /target
+  - node_modules
+```
+
+## What it does
+
+For each build, OmniPackage uses `rsync` to copy the project source into a working directory inside the container. The directory is `/root/rpmbuild/SOURCES/<name>/` for RPM, `/output/build/` for DEB, and `/work/<name>/` for pacman. OmniPackage passes each pattern in `ignore_source_files` verbatim to that rsync as `--exclude=<pattern>`. Files that match a pattern never reach the container. They never end up in the source tarball that ships inside the RPM, or in the `debuild` working tree.
+
+Two primary uses:
+
+- **Keep build artifacts out of the package source.** Prior local builds (`/build`, `/dist`, `/target`, `node_modules`) bloat the staged tree. They can also confuse the in-container build because they collide with the files that it produces.
+- **Keep secrets out.** `.env` typically holds the GPG key and S3 credentials. The final package contains only the files that your spec, `debian/`, or `PKGBUILD` recipes install, so a stray `.env` will not ship on its own. But it sits in the container's working tree, and anything that the build script runs can read it. That is a hazard if a script bakes it into a generated configuration or copies the tree elsewhere. The init templates exclude `.env`. Do the same in a configuration that you write from scratch.
+
+## Pattern syntax
+
+Patterns are rsync exclude filters. They are similar to gitignore patterns, but not identical:
+
+| Pattern     | Matches                                                              |
+| ----------- | -------------------------------------------------------------------- |
+| `name`      | Any file or directory called `name`, at any depth                    |
+| `/name`     | A file or directory called `name` only at the source root (anchored) |
+| `*.ext`     | Any file with that extension, at any depth (basename glob)           |
+| `dir/*.tmp` | `*.tmp` files directly inside any `dir/`                             |
+
+`*` does not cross `/` boundaries (standard rsync). Use only the four shapes above. Other patterns (`**`, character classes) are valid in rsync but inconsistent across versions.
+
+## Defaults from `omnipackage init`
+
+`omnipackage init` writes a starter `ignore_source_files` list that matches the detected project type. Common to every type:
+
+```yaml
+- .git
+- .env
+- .DS_Store
+- "*.log"
+```
+
+Per-type additions:
+
+| Project type        | Adds                            |
+| ------------------- | ------------------------------- |
+| `rust`              | `/target`                       |
+| `cmake`, `cpp`, `c` | `/build`                        |
+| `electron`, `tauri` | `node_modules`, `/dist`, `/out` |
+| `ruby`              | `/vendor`, `/tmp`               |
+| `crystal`           | `/lib`, `/bin`                  |
+
+These are initial lists. Extend them as the project grows. In real projects, [`mpz`](https://github.com/olegantonyan/mpz/blob/master/.omnipackage/config.yml) excludes `/build`, and [`omnipackage-rs`](https://github.com/omnipackage/omnipackage-rs/blob/master/.omnipackage/config.yml) excludes `/target`.
+# CLI reference
+
+# CLI reference
+
+OmniPackage ships a single binary, `omnipackage`, with several subcommands.
+
+## Commands
+
+| Command                                                        | Purpose                                                 |
+| -------------------------------------------------------------- | ------------------------------------------------------- |
+| [`init`](https://docs.omnipackage.org/cli/init/index.md)       | Scaffold `.omnipackage/` for a new project              |
+| [`build`](https://docs.omnipackage.org/cli/build/index.md)     | Build packages inside containers, with no publish step  |
+| [`publish`](https://docs.omnipackage.org/cli/publish/index.md) | Upload already-built packages to a repository           |
+| [`release`](https://docs.omnipackage.org/cli/release/index.md) | `build` and `publish` in one pass per distro            |
+| [`prime`](https://docs.omnipackage.org/cli/prime/index.md)     | Pre-populate the image cache                            |
+| [`info`](https://docs.omnipackage.org/cli/info/index.md)       | Query project metadata (distros, install-page URL)      |
+| [`gpg`](https://docs.omnipackage.org/cli/gpg/index.md)         | Generate and convert GPG keys                           |
+| [`portal`](https://docs.omnipackage.org/cli/portal/index.md)   | Open an interactive shell in a distro's build container |
+
+## Global options
+
+| Flag                           | Description |
+| ------------------------------ | ----------- |
+| \`--container-runtime \<docker | podman>\`   |
+
+If neither is set, OmniPackage uses `podman` when it is available, otherwise `docker`. The command fails if neither is in `$PATH`.
+
+## Environment variables
+
+| Variable                        | Effect                                                                                                                              |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `OMNIPACKAGE_CONTAINER_RUNTIME` | Same as `--container-runtime`. If both are set, the flag takes precedence                                                           |
+| `OMNIPACKAGE_BUILD_DIR`         | Same as `--build-dir`. If both are set, the flag takes precedence. OmniPackage treats an empty string as unset and uses the default |
+| `NO_COLOR`                      | Disable ANSI colors in OmniPackage's own log output                                                                                 |
+
+## Common per-command flags
+
+The project flags (`<project-dir>`, `--config-path`, `--env-file`) apply to `build`, `publish`, `release`, `prime`, and `info`. The job flags (the rest of the table) apply to all of them except `info`. Every flag has a default. Most invocations only need `<project-dir>`, which itself defaults to the current directory.
+
+| Flag                   | Default                                                          | Description                                                                                                                   |
+| ---------------------- | ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `<project-dir>`        | `.` (current dir)                                                | Positional path to the project root                                                                                           |
+| `--config-path <rel>`  | `.omnipackage/config.yml`                                        | Configuration path relative to the project root                                                                               |
+| `--env-file <path>`    | `.env`                                                           | `.env` file for `${...}` substitution in `config.yml`. Relative paths resolve from the current directory, not `<project-dir>` |
+| `--distros <ids...>`   | **all distros configured in `builds:`**                          | Space-separated list of distro IDs to act on                                                                                  |
+| `--build-dir <path>`   | `$TMPDIR/omnipackage-build` (typically `/tmp/omnipackage-build`) | Where intermediate build artifacts go. Per-distro subdirs live under here. You can also set it with `OMNIPACKAGE_BUILD_DIR`   |
+| `--fail-fast`          | off (continue with remaining distros on error)                   | Instead, stop when the first distro fails                                                                                     |
+| `--image-cache <name>` | none (no cache, full setup runs every time)                      | Use a configured [image cache](https://docs.omnipackage.org/configuration/image_caches/index.md) by name                      |
+
+`--distros`, `--image-cache`, `--repository`, and `--version-extractor` also accept their first-letter short forms (`-d`, `-i`, `-r`, `-v`) on every command that takes them.
+
+## Common log flags
+
+`build`, `publish`, `release`, and `prime` share these. OmniPackage's own progress logs always go to stdout. The flags below control output from the process that runs **inside** the container. OmniPackage always writes the full container log to disk under `--build-dir`, regardless of these settings.
+
+| Flag                          | Default                                     | Description                                                                                                                                                                  |
+| ----------------------------- | ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| \`--container-output \<stderr | stdout                                      | null>\`                                                                                                                                                                      |
+| `--disable-container-echo`    | off (`set -x` enabled inside the container) | Quieter container output                                                                                                                                                     |
+| `--fail-log-lines <n>`        | `50`                                        | On failure with `--container-output=null`, print the last N lines of the on-disk log. OmniPackage ignores it otherwise, because the output already went to the terminal live |
+
+# `omnipackage init`
+
+Scaffold `.omnipackage/` for a project that doesn't yet have one. `init` detects the project type from manifest files, for example `Cargo.toml`, `go.mod`, or `package.json`. Then it writes a starter `config.yml`, an RPM `specfile.spec.liquid`, the Debian `control`, `changelog`, `compat`, and `rules` templates, and a pacman `PKGBUILD.liquid`. It pre-fills them with the package name, maintainer, and version-extractor defaults.
+
+```text
+omnipackage init [path] [flags]
+```
+
+`path` defaults to `.`. `init` keeps the files that are already in `.omnipackage/` unless `--force` is set.
+
+## Flags
+
+| Flag                    | Default                                                    | Description                                                                                                                                                                                                                                                                         |
+| ----------------------- | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `<path>`                | `.`                                                        | Project root that will receive `.omnipackage/`                                                                                                                                                                                                                                      |
+| `--type <id>`           | autodetected from manifests                                | Override the project type. One of `rust`, `go`, `python`, `ruby`, `crystal`, `c`, `cpp`, `cmake`, `electron`, `tauri`, `generic`                                                                                                                                                    |
+| `--package-name <name>` | manifest value, else directory basename                    | Package name. OmniPackage slugifies it for use in paths                                                                                                                                                                                                                             |
+| `--maintainer <name>`   | `git config user.name`, then `$USER`, then `Unknown`       | Maintainer name written into changelog and control files                                                                                                                                                                                                                            |
+| `--email <addr>`        | `git config user.email`, else `unknown@example.com`        | Maintainer email                                                                                                                                                                                                                                                                    |
+| `--homepage <url>`      | manifest value, else `https://example.com`                 | Project homepage                                                                                                                                                                                                                                                                    |
+| `--description <text>`  | manifest value, else `<package> packaged with omnipackage` | Short package description                                                                                                                                                                                                                                                           |
+| `--retain-packages <n>` | `0`                                                        | Value written to every scaffolded `repositories:` entry. OmniPackage keeps this many previously published packages per distro on top of each new build (`0` = only the latest). See [Package retention](https://docs.omnipackage.org/configuration/repositories/#package-retention) |
+| `--force`               | off                                                        | Overwrite files in `.omnipackage/`                                                                                                                                                                                                                                                  |
+| `--dry-run`             | off                                                        | Print the planned files, but do not write them                                                                                                                                                                                                                                      |
+
+## Project-type detection
+
+`init` walks the project root and picks the first match (most specific first):
+
+| Marker                                              | Type       |
+| --------------------------------------------------- | ---------- |
+| `src-tauri/Cargo.toml`                              | `tauri`    |
+| `Cargo.toml`                                        | `rust`     |
+| `shard.yml`                                         | `crystal`  |
+| `go.mod`                                            | `go`       |
+| `Gemfile` or any `*.gemspec`                        | `ruby`     |
+| `package.json`                                      | `electron` |
+| `pyproject.toml`, `requirements.txt`, or any `*.py` | `python`   |
+| `CMakeLists.txt`                                    | `cmake`    |
+| `*.cpp`, `*.cc`, or `*.cxx`                         | `cpp`      |
+| `*.c`                                               | `c`        |
+| anything else                                       | `generic`  |
+
+Pass `--type` to override the autodetected value.
+
+## Default version extractor per type
+
+Each scaffolded `config.yml` ships with a `version_extractors:` entry tuned to the project type:
+
+| Type         | File                   | Regex                             |
+| ------------ | ---------------------- | --------------------------------- |
+| `rust`       | `Cargo.toml`           | `version = "(.+)"`                |
+| `tauri`      | `src-tauri/Cargo.toml` | `version = "(.+)"`                |
+| `go`         | `version.go`           | `Version = "(.+)"`                |
+| `python`     | `main.py`              | `VERSION = "(.+)"`                |
+| `ruby`       | `lib/<pkg>/version.rb` | `VERSION = "(.+)"`                |
+| `crystal`    | `shard.yml`            | `version: (.+)`                   |
+| `electron`   | `package.json`         | `"version": "(.+)"`               |
+| `cmake`      | `CMakeLists.txt`       | `project\([^)]*VERSION ([0-9.]+)` |
+| `c` or `cpp` | `version.h`            | `VERSION "(.+)"`                  |
+| `generic`    | `VERSION`              | `^(\S+)$`                         |
+
+If the project keeps its version somewhere else, edit the generated `config.yml`. See [`version_extractors`](https://docs.omnipackage.org/configuration/version_extractors/index.md).
+
+## What gets written
+
+Under `<path>/.omnipackage/`:
+
+- `config.yml`: one `builds:` entry per distro family, with `setup`, `build`, and `install` blocks pre-filled for the project type.
+- `specfile.spec.liquid`: RPM spec template.
+- `deb/control.liquid`, `deb/changelog.liquid`, `deb/compat.liquid`, `deb/rules.liquid`: templates for the Debian source package.
+- `PKGBUILD.liquid`: pacman build template (Arch, Manjaro).
+
+`--dry-run` prints the same list but writes no files. If you're unsure what `init` will touch, run it first.
+
+## After you run `init`
+
+1. In `config.yml`, replace the placeholder `build:` and `install:` commands with the real build steps of the project.
+1. Generate a GPG key or point to one that you have. See [`gpg generate`](https://docs.omnipackage.org/cli/gpg/index.md) and [Sign packages](https://docs.omnipackage.org/guides/signing/index.md).
+1. Fill in a `repositories:` entry. See [`repositories`](https://docs.omnipackage.org/configuration/repositories/index.md).
+1. Run [`omnipackage build`](https://docs.omnipackage.org/cli/build/index.md) to make sure that the scaffold compiles.
+
+# `omnipackage build`
+
+`build` builds packages for the distros defined in `.omnipackage/config.yml`. It does not publish them. A successful run produces `.rpm`, `.deb`, or `.pkg.tar.zst` files under `--build-dir`, ready for [`publish`](https://docs.omnipackage.org/cli/publish/index.md).
+
+```text
+omnipackage build [project-dir] [flags]
+```
+
+`project-dir` defaults to `.`, so plain `omnipackage build` works from the project root.
+
+## Flags
+
+Every flag has a default. The table shows the value that OmniPackage uses if the flag is omitted.
+
+| Flag                          | Default                              | Description                                                                                                                                                                             |
+| ----------------------------- | ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `<project-dir>`               | `.`                                  | Project root                                                                                                                                                                            |
+| `--config-path <rel>`         | `.omnipackage/config.yml`            | Configuration path relative to the project root                                                                                                                                         |
+| `--env-file <path>`           | `.env`                               | Env file for `${...}` substitution in `config.yml`                                                                                                                                      |
+| `--distros <ids...>`          | **all distros in `builds:`**         | Space-separated subset of distro IDs                                                                                                                                                    |
+| `--build-dir <path>`          | `$TMPDIR/omnipackage-build`          | Where per-distro build subdirs live                                                                                                                                                     |
+| `--fail-fast`                 | off                                  | Stop when the first distro fails                                                                                                                                                        |
+| `--image-cache <name>`        | none                                 | Use a configured [image cache](https://docs.omnipackage.org/configuration/image_caches/index.md). Prime the cache first with [`prime`](https://docs.omnipackage.org/cli/prime/index.md) |
+| `--version-extractor <name>`  | first entry in `version_extractors:` | Pick a [version extractor](https://docs.omnipackage.org/configuration/version_extractors/index.md) by name                                                                              |
+| \`--container-output \<stderr | stdout                               | null>\`                                                                                                                                                                                 |
+| `--disable-container-echo`    | off                                  | Disable `set -x` inside the container (less noisy output)                                                                                                                               |
+| `--fail-log-lines <n>`        | `50`                                 | On failure with `--container-output=null`, print the last N lines of the on-disk log. OmniPackage ignores it otherwise, because output already went to the terminal live                |
+
+## Notes
+
+- The build matrix is `--distros` intersected with `builds:`. If `--distros` is omitted, the matrix uses all configured distros. Each entry runs in its own container. One distro's failure does not affect the others unless `--fail-fast` is set.
+- Pass the same `--build-dir` to a follow-up [`publish`](https://docs.omnipackage.org/cli/publish/index.md). `publish` reads the built artifacts from there.
+
+# `omnipackage publish`
+
+Upload already-built packages to a [repository](https://docs.omnipackage.org/configuration/repositories/index.md). Run [`omnipackage build`](https://docs.omnipackage.org/cli/build/index.md) first **with the same `--build-dir`**: `publish` reads the built `.rpm`, `.deb`, and `.pkg.tar.zst` artifacts from there. To build and publish in one pass with no build dir to track, use [`omnipackage release`](https://docs.omnipackage.org/cli/release/index.md).
+
+```text
+omnipackage publish [project-dir] [flags]
+```
+
+`project-dir` defaults to `.`.
+
+## Flags
+
+| Flag                           | Default                        | Description                                                                                                                                      |
+| ------------------------------ | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `<project-dir>`                | `.`                            | Project root                                                                                                                                     |
+| `--config-path <rel>`          | `.omnipackage/config.yml`      | Configuration path relative to the project root                                                                                                  |
+| `--env-file <path>`            | `.env`                         | Env file for `${...}` substitution in `config.yml`                                                                                               |
+| `--distros <ids...>`           | **all distros in `builds:`**   | Space-separated subset of distros to publish                                                                                                     |
+| `--build-dir <path>`           | `$TMPDIR/omnipackage-build`    | Must match the `--build-dir` of the prior `build`                                                                                                |
+| `--fail-fast`                  | off                            | Stop when the first distro fails                                                                                                                 |
+| `--image-cache <name>`         | none                           | Image cache for the containers that generate repository metadata (`createrepo_c`, `dpkg-scanpackages`, `repo-add`)                               |
+| `--repository <name>`          | first entry in `repositories:` | Which `repositories:` entry to publish to                                                                                                        |
+| `--custom-install-page <path>` | built-in template              | Override the generated `install.html` template. See [Custom install page](https://docs.omnipackage.org/guides/install_page/#custom-install-page) |
+| \`--container-output \<stderr  | stdout                         | null>\`                                                                                                                                          |
+| `--disable-container-echo`     | off                            | Disable `set -x` inside the container (less noisy output)                                                                                        |
+| `--fail-log-lines <n>`         | `50`                           | On failure with `--container-output=null`, print the last N lines of the on-disk log. OmniPackage ignores it otherwise                           |
+
+## What `publish` does
+
+For each distro:
+
+1. Prunes previously published packages per the repository's [`retain_packages`](https://docs.omnipackage.org/configuration/repositories/#package-retention) setting before the upload.
+1. Starts a container with the distro-native repository metadata tool (`createrepo_c` for RPM, `dpkg-scanpackages` for DEB, `repo-add` for pacman).
+1. Adds the built artifact to the repository tree and signs the metadata with the GPG key from `repositories.gpg_private_key_base64`.
+1. Uploads the updated tree to the configured backend (S3-compatible or local filesystem).
+1. Renders the [install page files](https://docs.omnipackage.org/guides/install_page/index.md) (`install.html`, `install.sh`, `install.json`, `badge.svg`) and writes them at the repository root.
+
+# `omnipackage release`
+
+Build and publish in one pass per distro. This is the most common command. Most users only run `release`, not the separate `build` and `publish` pair.
+
+```text
+omnipackage release [project-dir] [flags]
+```
+
+`project-dir` defaults to `.`.
+
+`release` is not literally `build` followed by `publish`. For each distro, it builds the packages, generates the repository metadata, and signs the packages and the metadata in a single container. Then it uploads the result and renders the install page. This is why `release` does not depend on a prior `--build-dir`, while `publish` does.
+
+Before the upload, OmniPackage prunes previously published packages per the repository's [`retain_packages`](https://docs.omnipackage.org/configuration/repositories/#package-retention) setting.
+
+## Flags
+
+The union of `build` and `publish` flags. Every flag has a default. The table shows the value that OmniPackage uses if the flag is omitted.
+
+| Flag                           | Default                              | Description                                                                                                                                      |
+| ------------------------------ | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `<project-dir>`                | `.`                                  | Project root                                                                                                                                     |
+| `--config-path <rel>`          | `.omnipackage/config.yml`            | Configuration path relative to the project root                                                                                                  |
+| `--env-file <path>`            | `.env`                               | Env file for `${...}` substitution in `config.yml`                                                                                               |
+| `--distros <ids...>`           | **all distros in `builds:`**         | Space-separated subset of distros                                                                                                                |
+| `--build-dir <path>`           | `$TMPDIR/omnipackage-build`          | Where per-distro build subdirs live                                                                                                              |
+| `--fail-fast`                  | off                                  | Stop when the first distro fails                                                                                                                 |
+| `--image-cache <name>`         | none                                 | Use a configured [image cache](https://docs.omnipackage.org/configuration/image_caches/index.md)                                                 |
+| `--repository <name>`          | first entry in `repositories:`       | Which `repositories:` entry to publish to                                                                                                        |
+| `--version-extractor <name>`   | first entry in `version_extractors:` | Pick a [version extractor](https://docs.omnipackage.org/configuration/version_extractors/index.md) by name                                       |
+| `--custom-install-page <path>` | built-in template                    | Override the generated `install.html` template. See [Custom install page](https://docs.omnipackage.org/guides/install_page/#custom-install-page) |
+| \`--container-output \<stderr  | stdout                               | null>\`                                                                                                                                          |
+| `--disable-container-echo`     | off                                  | Disable `set -x` inside the container (less noisy output)                                                                                        |
+| `--fail-log-lines <n>`         | `50`                                 | On failure with `--container-output=null`, print the last N lines of the on-disk log. OmniPackage ignores it otherwise                           |
+
+## `release` or separate `build` and `publish`
+
+- **`release`**: the default. Everything happens in one container per distro, so it is also faster than the two-step pair.
+- **`build` then `publish`**: use this pair to inspect the artifact before you push it to the repository. For example, install it locally or run a smoke test. Also use it to publish the same artifact to more than one repository with no rebuild.
+
+# `omnipackage info`
+
+Query project metadata without a build. This is useful in CI scripts. The JSON form of `--list-distros` drives the GitHub Actions matrix in the [CI/CD guide](https://docs.omnipackage.org/guides/cicd/index.md).
+
+```text
+omnipackage info [project-dir] [flags]
+```
+
+`project-dir` defaults to `.`. You must set `--list-distros` or `--show-install-page-url`. Otherwise, the command prints nothing.
+
+## Flags
+
+| Flag                      | Default                        | Description                                                   |
+| ------------------------- | ------------------------------ | ------------------------------------------------------------- |
+| `<project-dir>`           | `.`                            | Project root                                                  |
+| `--config-path <rel>`     | `.omnipackage/config.yml`      | Configuration path relative to the project root               |
+| `--env-file <path>`       | `.env`                         | Env file for `${...}` substitution in `config.yml`            |
+| `--list-distros`          | off                            | Print every `distro:` ID from `builds:`                       |
+| `--show-install-page-url` | off                            | Print the URL where OmniPackage will publish the install page |
+| `--repository <name>`     | first entry in `repositories:` | Repository that `--show-install-page-url` uses                |
+| \`--format \<plain        | json>\`                        | `plain`                                                       |
+
+## Examples
+
+```sh
+# Plain list of distros, one per line
+omnipackage info . --list-distros
+
+# JSON array — for CI matrix generation
+omnipackage info . --list-distros --format json
+
+# Where the install page will land for the default repository
+omnipackage info . --show-install-page-url
+
+# ...for a specific repository
+omnipackage info . --show-install-page-url --repository "Linux packages - stable"
+```
+
+# `omnipackage gpg`
+
+Generate and convert GPG keys. For the broader workflow, see [Sign packages](https://docs.omnipackage.org/guides/signing/index.md). It covers topics such as key export from your keyring and passphrase requirements.
+
+## `gpg generate`
+
+Generate a new keypair and print the **private** key to stdout. The public key is derivable from it on demand, so OmniPackage stores only one.
+
+```text
+omnipackage gpg generate --name <name> --email <email> [--format pem|base64]
+```
+
+| Flag                  | Default      | Description                |
+| --------------------- | ------------ | -------------------------- |
+| `-n, --name <name>`   | — (required) | Key owner name (real name) |
+| `-e, --email <email>` | — (required) | Key owner email            |
+| \`--format \<pem      | base64>\`    | `pem`                      |
+
+The generated key is RSA 4096-bit, with no expiration and **no passphrase**. OmniPackage cannot use a key that has a passphrase. Generation runs in an isolated `GNUPGHOME`. OmniPackage never touches your real `~/.gnupg`.
+
+```sh
+# Typical: write directly into .env
+echo "GPG_KEY=$(omnipackage gpg generate --name 'Your Name' --email you@example.com --format base64)" >> .env
+```
+
+## `gpg convert`
+
+Convert between `pem` and `base64` encodings of the same key.
+
+```text
+omnipackage gpg convert [<input>] [--input-format pem|base64] [--output-format pem|base64]
+```
+
+| Flag                        | Default   | Description                                                   |
+| --------------------------- | --------- | ------------------------------------------------------------- |
+| `<input>`                   | stdin     | Positional path to the input key file. Reads stdin if omitted |
+| \`-i, --input-format \<pem  | base64>\` | `pem`                                                         |
+| \`-o, --output-format \<pem | base64>\` | `base64`                                                      |
+
+The command always writes to stdout. The conversion is loss-free. If you decode the `base64` form, you get exactly the original `pem` block.
+
+```sh
+# pem (e.g. exported from your gpg keyring) → base64 for .env
+omnipackage gpg convert signing-key.asc
+
+# base64 from .env → pem for inspection or re-import
+echo "$GPG_KEY" | omnipackage gpg convert --input-format base64 --output-format pem | gpg --import
+```
+
+# `omnipackage portal`
+
+Open an interactive `bash` shell inside the base container image for a given distro. Use it to debug builds that fail. Run the same `dnf install ...`, `apt-get install ...`, or `pacman -Syu ...` lines that `setup` runs. Inspect the error. Find the correct package name. Then update `config.yml`.
+
+```text
+omnipackage portal <distro> [flags]
+```
+
+`<distro>` is the distro ID, for example `fedora_42`, `debian_13`, or `arch`. See [Supported distros](https://docs.omnipackage.org/distros/index.md) for the full list.
+
+## Flags
+
+| Flag                 | Default                     | Description                                                                                                                           |
+| -------------------- | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `<distro>`           | — (required)                | Distro ID                                                                                                                             |
+| `--build-dir <path>` | `$TMPDIR/omnipackage-build` | OmniPackage bind-mounts it into the container at `/<basename-of-build-dir>`, so you can move files between the host and the container |
+
+## What you get
+
+- The plain distro base image (for example `fedora:42`, `debian:trixie`, `archlinux:latest`), **not** the post-`setup` snapshot. Use `portal` to diagnose setup, not to skip it.
+- An interactive `bash` shell as root.
+- `--build-dir` mounted at `/<basename>` (so `/tmp/omnipackage-build` becomes `/omnipackage-build` inside).
+- `--rm` semantics: the container is discarded on `exit`. No state persists between portal sessions.
+
+To find the correct package name for a `build_dependencies` entry:
+
+```sh
+omnipackage portal fedora_42
+# inside container:
+dnf install -y my-suspect-package
+# or
+dnf search my-keyword
+```
+
+# `omnipackage prime`
+
+`prime` pre-populates the container [image cache](https://docs.omnipackage.org/configuration/image_caches/index.md). It runs the `setup` stage of each distro and snapshots the result. Subsequent `build` and `release` runs start from the cached image and skip `setup`. `setup` is the slow `apt-get install build-essential ...` or `dnf install rpmdevtools ...` step.
+
+```text
+omnipackage prime [project-dir] [flags]
+```
+
+`project-dir` defaults to `.`. `prime` requires `image_caches:` in the configuration. Without it, `prime` errors out with `image_caches is missing`.
+
+## Flags
+
+| Flag                          | Default                        | Description                                                                                                            |
+| ----------------------------- | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| `<project-dir>`               | `.`                            | Project root                                                                                                           |
+| `--config-path <rel>`         | `.omnipackage/config.yml`      | Configuration path relative to the project root                                                                        |
+| `--env-file <path>`           | `.env`                         | Env file for `${...}` substitution in `config.yml`                                                                     |
+| `--distros <ids...>`          | **all distros in `builds:`**   | Space-separated subset to prime                                                                                        |
+| `--build-dir <path>`          | `$TMPDIR/omnipackage-build`    | Where the per-distro temporary directories live                                                                        |
+| `--fail-fast`                 | off                            | Stop when the first distro fails                                                                                       |
+| `--image-cache <name>`        | first entry in `image_caches:` | Which image cache to populate                                                                                          |
+| \`--container-output \<stderr | stdout                         | null>\`                                                                                                                |
+| `--disable-container-echo`    | off                            | Disable `set -x` inside the container (less noisy output)                                                              |
+| `--fail-log-lines <n>`        | `50`                           | On failure with `--container-output=null`, print the last N lines of the on-disk log. OmniPackage ignores it otherwise |
+
+## What `prime` does, per distro
+
+1. Pulls the distro base image.
+1. Runs the distro's `setup` and `setup_repo` commands inside a container, including any `before_build_script` from the build entry.
+1. Commits that container as an image tagged `<distro_id>:<image_tag>`.
+1. For `provider: registry`, logs in and pushes the image. For `provider: local`, leaves it in the container runtime's local store only.
+
+## When to re-prime
+
+When any input to `setup` changes, the cached image no longer reflects it. Re-prime in these cases:
+
+- The distro's published base image receives security updates. This is the typical reason for the monthly cron in the [CI/CD guide](https://docs.omnipackage.org/guides/cicd/#prime-the-image-cache).
+- `build_dependencies` change in `config.yml`.
+- A `before_build_script` changes.
+- The toolchain installed by `setup` changes (for example, a newer Rust from `install_rust.sh`).
+
+The first usually runs through the scheduled cron. The rest are triggered manually through `workflow_dispatch` after the relevant change lands.
+# Reference
+
+# Supported distros
+
+OmniPackage builds DEB, RPM, and pacman packages for the Linux distributions (distros) below. Use the **ID** in `config.yml` (`builds[].distro`) and on the command line (`--distros <id>`).
+
+The authoritative source is [`distros.yml`](https://github.com/omnipackage/omnipackage-rs/blob/master/src/distros.yml). Run `omnipackage info --list-distros` to print the set your installed version supports.
+
+## DEB-based
+
+| Distribution | IDs                                                                                            |
+| ------------ | ---------------------------------------------------------------------------------------------- |
+| Debian       | `debian_11`, `debian_12`, `debian_13`, `debian_testing`, `debian_unstable`                     |
+| Ubuntu       | `ubuntu_20.04`, `ubuntu_22.04`, `ubuntu_24.04`, `ubuntu_25.04`, `ubuntu_25.10`, `ubuntu_26.04` |
+
+## RPM-based
+
+| Distribution        | IDs                                                                                                         |
+| ------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Fedora              | `fedora_38`, `fedora_39`, `fedora_40`, `fedora_41`, `fedora_42`, `fedora_43`, `fedora_44`, `fedora_rawhide` |
+| openSUSE Leap       | `opensuse_15.3`, `opensuse_15.4`, `opensuse_15.5`, `opensuse_15.6`, `opensuse_16.0`                         |
+| openSUSE Tumbleweed | `opensuse_tumbleweed`                                                                                       |
+| AlmaLinux           | `almalinux_8`, `almalinux_9`, `almalinux_10`                                                                |
+| Rocky Linux         | `rockylinux_8`, `rockylinux_9`, `rockylinux_10`                                                             |
+| Mageia              | `mageia_9`, `mageia_10`, `mageia_cauldron`                                                                  |
+
+## Pacman-based
+
+| Distribution | IDs       |
+| ------------ | --------- |
+| Arch Linux   | `arch`    |
+| Manjaro      | `manjaro` |
+
+Deprecated IDs
+
+OmniPackage still recognizes `debian_10`, `ubuntu_23.04`, and `ubuntu_23.10`, but their base-image repositories no longer work, so builds fail. Avoid them in new configurations.
+
+## Architecture
+
+OmniPackage does not pass `--platform` to the container runtime, so builds run on the native architecture of the host. An ARM64 host produces ARM64 binaries with no extra configuration. Most base images are multiarch. Exceptions: Arch Linux is x86_64-only upstream, and Manjaro's ARM repositories are no longer updated.
+
+Repositories are per-architecture. To publish both `aarch64` and `x86_64`, build two separate sets of repositories. Build each set on a host of that architecture. Give each set its own bucket or path and its own install page.
+
+# Examples
+
+Minimal single-purpose projects live in the [examples repository](https://github.com/omnipackage/examples), one for each combination of language and build system: `c_makefile`, `crystal`, `electron`, `go`, `python`, `ruby`, `rust`, `tauri`, `c_with_secrets`. Each ships a ready-to-use `.omnipackage/config.yml` (RPM, DEB, and pacman targets) and a README.
+
+## Real-world projects
+
+These larger configurations use more of OmniPackage: many distros, per-distro overrides, GitHub Actions, package signatures, and S3.
+
+### mpz
+
+[`olegantonyan/mpz`](https://github.com/olegantonyan/mpz) is a Qt desktop music player (C++ and CMake). The [`.omnipackage/config.yml`](https://github.com/olegantonyan/mpz/blob/master/.omnipackage/config.yml) demonstrates:
+
+- **36 build targets** across openSUSE, Debian, Ubuntu, Fedora, AlmaLinux, RockyLinux, Mageia, Arch, and Manjaro.
+- **Per-distro Qt version split** with YAML anchors (`*debian_qt5` and `*debian_qt6`, `*readhat_qt5` and `*readhat_qt6`). Each anchor sets the correct `build_dependencies`. For Qt5, it also passes `CMAKE_EXTRA_CLI: "-DUSE_QT5=ON"`.
+- **`runtime_dependencies`** for Qt5 multimedia plugins on Debian-family distros.
+- **Two `version_extractors`**: a shell extractor that produces `2.99~next.<timestamp>.<sha>` for the rolling channel, and a `file` extractor that pulls the stable version from `CMakeLists.txt` with a regex.
+- **Custom RPM spec** (`mpz.spec.liquid`), **DEB templates directory** (`.omnipackage/deb`), and **pacman `PKGBUILD`** (`.omnipackage/PKGBUILD.liquid`). Arch and Manjaro build against Qt6 through a shared `*pacman` anchor.
+- **Cloudflare R2** with `cloudflare_zone_id` and `cloudflare_api_token` for cache purges after each publish.
+- Related **GitHub Actions workflows** in [`.github/workflows`](https://github.com/olegantonyan/mpz/tree/master/.github/workflows). The [CI/CD guide](https://docs.omnipackage.org/guides/cicd/index.md) explains this reference setup step by step.
+
+### omnipackage-rs
+
+[`omnipackage/omnipackage-rs`](https://github.com/omnipackage/omnipackage-rs) is OmniPackage, built with itself. The [`.omnipackage/config.yml`](https://github.com/omnipackage/omnipackage-rs/blob/master/.omnipackage/config.yml) addresses a different problem: how to ship a Rust binary on distros whose packaged toolchain is too old.
+
+- **`before_build_script: .omnipackage/install_rust.sh`** on older distros (Debian 11 and 12, Ubuntu 20.04, openSUSE Leap, AlmaLinux, RockyLinux) installs a current toolchain with rustup before the build. Newer distros (Fedora 41+, openSUSE Tumbleweed, Arch, Manjaro) skip the script and use distro-packaged `rust` and `cargo`.
+- **Cross-format `runtime_dependencies`**: DEB pipe-OR `["podman | docker", "gpg"]` and RPM rich deps `["(podman or docker)", "gpg"]`. pacman `depends` can't express alternatives, so it hard-depends `["gnupg", "podman"]`. Docker goes in `optdepends`. The intent is the same, but the syntax is different.
+- **Per-distro `ENV_EXPORTS`**: Ubuntu 20.04 needs `export CC=gcc-10` because the default compiler is too old for some dependencies.
+- **Two `image_caches`** that point at the same GHCR registry under different namespaces (org and personal). They are for builds from forks or contributor accounts.
+- **`cargotoml` version extractor** reads the version directly from `Cargo.toml`.
+- Related **GitHub Actions workflows** in [`.github/workflows`](https://github.com/omnipackage/omnipackage-rs/tree/master/.github/workflows). The shape mirrors mpz, plus a `bootstrap-binary` job that builds the binary from source, since OmniPackage builds itself.
+
+Either project is a reasonable base. For many-distro setups with YAML anchors, copy mpz. To bootstrap a toolchain inside the build container, copy omnipackage-rs.
+
+# Use with AI agents
+
+OmniPackage ships an agent skill so AI coding assistants can scaffold, fill, and debug your package configuration.
+
+## Claude Code
+
+Install the skill as a plugin. It triggers on packaging tasks and updates with the tool:
+
+```text
+/plugin marketplace add omnipackage/omnipackage-rs
+/plugin install omnipackage@omnipackage
+```
+
+CLI equivalent: `claude plugin marketplace add omnipackage/omnipackage-rs && claude plugin install omnipackage@omnipackage`. Refresh later with `claude plugin update omnipackage@omnipackage`.
+
+## Any other agent
+
+Point it at the full documentation in one file:
+
+- <https://docs.omnipackage.org/llms-full.txt>: the whole site as a single Markdown file
+- <https://docs.omnipackage.org/llms.txt>: a short index of the pages
+
+Both use the [llms.txt](https://llmstxt.org/) convention. Paste the URL into your agent, or `curl` it in.
