@@ -1,18 +1,18 @@
 ---
-description: Build patterns for tricky projects — CMake/Qt, Electron, pacman — plus the Qt6 dependency map, source patching, and package verification.
+description: Build patterns for tricky projects (CMake and Qt, Electron, pacman), plus the Qt6 dependency map, source patches, and package checks.
 ---
 
 # Build recipes
 
-OmniPackage builds each package in a clean per-distro container. Most projects need only `build_dependencies` filled in (see [builds](../configuration/builds.md)); the patterns below cover the cases that need more — Qt/CMake quirks, Electron apps, and Arch. To match a specific error message to a fix, see [Troubleshooting](troubleshooting.md).
+OmniPackage builds each package in a clean per-distro container. Most projects need only `build_dependencies` filled in (see [builds](../configuration/builds.md)). The patterns below cover the cases that need more: Qt and CMake quirks, Electron apps, and Arch. To match a specific error message to a fix, see [Troubleshooting](troubleshooting.md).
 
 {% raw %}
 
 ## CMake and Qt
 
-- **Make install rules unconditional.** If a project gates its `install()` rules behind an AppImage/qmake flag, lift them into an always-on `if(UNIX AND NOT APPLE)` block so packaging works without that flag. Install the binary, `.desktop` file, icons, and the AppStream `metainfo` (upstream often forgets the last one).
+- **Make install rules unconditional.** If a project gates its `install()` rules behind an AppImage or qmake flag, lift them into an always-on `if(UNIX AND NOT APPLE)` block. Then packaging works without that flag. Install the binary, the `.desktop` file, the icons, and the AppStream `metainfo`. Upstream often forgets the `metainfo`.
 
-- **Exclude bundled-library artifacts with a component.** Bundled deps (e.g. Qt-Advanced-Docking-System) ship their own `install()` rules — headers, a static lib, cmake config — which land in the buildroot and trigger rpm's *"Installed (but unpackaged) files"* error. Tag your own rules and install only that component:
+- **Exclude bundled-library artifacts with a component.** Bundled dependencies (for example Qt-Advanced-Docking-System) ship their own `install()` rules for headers, a static library, and CMake configuration files. These files land in the buildroot and trigger rpm's *"Installed (but unpackaged) files"* error. Tag your own rules with a component. Then install only that component:
 
     ```sh
     # rpm  %install
@@ -21,7 +21,7 @@ OmniPackage builds each package in a clean per-distro container. Most projects n
     DESTDIR=$(CURDIR)/debian/<pkg> cmake --install _build --component myapp
     ```
 
-- **On deb, drive `cmake` directly — not `dh_auto_configure`.** `dh_auto_configure` forces `-DFETCHCONTENT_FULLY_DISCONNECTED=ON`, which blocks CPM/FetchContent from downloading bundled deps, so the fetched targets never exist and `target_link_libraries` fails. Drive cmake yourself in `debian/rules` (recipes are **TAB**-indented):
+- **On deb, drive `cmake` directly, not `dh_auto_configure`.** `dh_auto_configure` forces `-DFETCHCONTENT_FULLY_DISCONNECTED=ON`. With this setting, CPM and FetchContent cannot download bundled dependencies, so the fetched targets never exist and `target_link_libraries` fails. Drive cmake yourself in `debian/rules`. The recipes are **TAB**-indented:
 
     ```makefile
     %:
@@ -35,41 +35,45 @@ OmniPackage builds each package in a clean per-distro container. Most projects n
     	DESTDIR=$(CURDIR)/debian/{{ package_name }} cmake --install _build --component myapp
     ```
 
-- **Initialize submodules first.** OmniPackage stages the working tree with rsync, so uninitialized submodules ship empty and the build can't find the subproject. Run `git submodule update --init --recursive` before building — `--recursive` matters for nested submodules.
+- **Initialize submodules first.** OmniPackage stages the working tree with rsync, so uninitialized submodules ship empty and the build can't find the subproject. Before you build, run `git submodule update --init --recursive`. `--recursive` matters for nested submodules.
 
-- **Relocate hardcoded `DESTINATION lib` for lib64 distros.** A project that installs libs to a literal `lib` puts them in `/usr/lib` even on Fedora/openSUSE/EL/Mageia, where the loader looks in `/usr/lib64`, so at runtime the app can't find its own private libs. Fix in the spec `%install` (Debian's `/usr/lib` is correct, so guard on it):
+- **Relocate hardcoded `DESTINATION lib` for lib64 distros.** A project that installs libraries to a literal `lib` puts them in `/usr/lib`. On lib64 distros (Fedora, openSUSE, EL, Mageia), the loader looks in `/usr/lib64`. At runtime, the app then can't find its own private libraries. Fix this in the spec `%install`. Debian's `/usr/lib` is correct, so guard on it:
 
     ```sh
     if [ "%{_libdir}" != "/usr/lib" ] && [ -d %{buildroot}/usr/lib ]; then
       mkdir -p %{buildroot}%{_libdir}; mv %{buildroot}/usr/lib/* %{buildroot}%{_libdir}/; fi
     ```
 
-- **Nudge deb for private / no-SONAME libs.** Internal shared libs with no version (`libfoo.so`) carry no shlibs entry, so `dpkg-shlibdeps` reports *no dependency information found*. Add an override; rpm self-satisfies via basename Provides/Requires:
+- **Nudge deb for private or no-SONAME libraries.** Internal shared libraries with no version (`libfoo.so`) carry no shlibs entry, so `dpkg-shlibdeps` reports *no dependency information found*. rpm self-satisfies through the basename Provides and Requires. On deb, add an override:
 
     ```makefile
     override_dh_shlibdeps:
     	dh_shlibdeps -l$(DESTROOT)/usr/lib -- --ignore-missing-info
     ```
 
-- **QML modules and the SVG plugin aren't auto-detected.** They're dlopened, not linked, so list them in `runtime_dependencies` — see the [QML map](#qt6-dependencies) below.
+- **QML modules and the SVG plugin aren't auto-detected.** The app dlopens them and does not link them, so list them in `runtime_dependencies`. See the [QML map](#qt6-dependencies) below.
 
 !!! tip
-    Working references: [`mpz`](https://github.com/olegantonyan/mpz/tree/master/.omnipackage) and [`rssguard`](https://github.com/olegantonyan/rssguard/tree/master/.omnipackage).
+    Complete examples: [`mpz`](https://github.com/olegantonyan/mpz/tree/master/.omnipackage) and [`rssguard`](https://github.com/olegantonyan/rssguard/tree/master/.omnipackage).
 
 ## Qt6 dependencies
 
-Package names diverge per distro **family** — this is the main reason for per-family anchors. For a Qt6/CMake app using Core, Gui, Widgets, Network and PrintSupport (all in qtbase) plus **Core5Compat** and **LinguistTools**, and needing **GuiPrivate** (e.g. for a bundled docking system):
+Package names diverge per distro **family**. This is the primary reason for per-family anchors. The table below is for a Qt6 and CMake app with these needs:
 
-| Need | Fedora / RHEL | openSUSE | Debian / Ubuntu |
+- Core, Gui, Widgets, Network, and PrintSupport (all in qtbase)
+- **Core5Compat** and **LinguistTools**
+- **GuiPrivate** (for example, for a bundled docking system)
+
+| Need | Fedora and RHEL | openSUSE | Debian and Ubuntu |
 |---|---|---|---|
 | compiler + build tools | `gcc-c++ cmake make git` | `gcc-c++ cmake make git` | `build-essential cmake git` |
-| Qt6 base (Core/Gui/Widgets/Network/PrintSupport) | `qt6-qtbase-devel` | `qt6-base-devel` | `qt6-base-dev` |
+| Qt6 base (Core, Gui, Widgets, Network, PrintSupport) | `qt6-qtbase-devel` | `qt6-base-devel` | `qt6-base-dev` |
 | Qt6 **private** headers (GuiPrivate) | `qt6-qtbase-private-devel` | `qt6-base-private-devel` | `qt6-base-private-dev` |
 | Core5Compat | `qt6-qt5compat-devel` | `qt6-qt5compat-devel` | `qt6-5compat-dev` |
 | LinguistTools (lrelease) | `qt6-qttools-devel` | `qt6-tools-devel` + `qt6-linguist-devel` | `qt6-tools-dev` + `qt6-l10n-tools` |
 | OpenGL dev | `mesa-libGL-devel` | `Mesa-libGL-devel` | `libgl-dev` |
 
-On **AlmaLinux/Rocky**, Qt6 lives in EPEL/CRB, which aren't on the base image and install *after* `build_dependencies`. Pull them in `before_build_script` instead:
+On **AlmaLinux and Rocky**, Qt6 lives in EPEL and CRB, which aren't on the base image and install *after* `build_dependencies`. Pull them in `before_build_script` instead:
 
 ```yaml
 el_rpm: &el_rpm
@@ -86,19 +90,19 @@ el_rpm: &el_rpm
 
 A QML app dlopens its imported modules and the SVG imageformat plugin at runtime, so they must be explicit `runtime_dependencies`:
 
-| Import / need | Fedora / RHEL | openSUSE | Debian / Ubuntu |
+| Import or need | Fedora and RHEL | openSUSE | Debian and Ubuntu |
 |---|---|---|---|
-| QtQuick, QtQml, Layouts, Shapes, Controls, Dialogs, Templates, Qt.labs.* | `qt6-qtdeclarative` *(usually auto-pulled by the linked `libQt6Quick6` soname)* | **`qt6-declarative-imports`** *(separate package, **not** pulled by the soname — must list)* | one `qml6-module-*` per import: `qml6-module-qtquick`, `-qtquick-controls`, `-qtquick-dialogs`, `-qtquick-layouts`, `-qtquick-shapes`, `-qtcore`, `-qt-labs-platform`, `-qt-labs-qmlmodels`, `-qtqml-models`, `-qtqml-workerscript` |
-| SVG imageformat plugin (SVG icons) | `qt6-qtsvg` | `libQt6Svg6` *(ships the plugin)* | `qt6-svg-plugins` *(not `libqt6svg6`, which is only the lib)* |
+| QtQuick, QtQml, Layouts, Shapes, Controls, Dialogs, Templates, Qt.labs.* | `qt6-qtdeclarative` *(usually auto-pulled by the linked `libQt6Quick6` soname)* | **`qt6-declarative-imports`** *(a separate package: the soname does **not** pull it, so list it)* | one `qml6-module-*` per import: `qml6-module-qtquick`, `-qtquick-controls`, `-qtquick-dialogs`, `-qtquick-layouts`, `-qtquick-shapes`, `-qtcore`, `-qt-labs-platform`, `-qt-labs-qmlmodels`, `-qtqml-models`, `-qtqml-workerscript` |
+| SVG imageformat plugin (SVG icons) | `qt6-qtsvg` | `libQt6Svg6` *(ships the plugin)* | `qt6-svg-plugins` *(not `libqt6svg6`, which is only the library)* |
 
 !!! warning
-    On openSUSE the whole QtQuick/Controls import tree lives in `qt6-declarative-imports`, which the linked-soname deps do **not** pull — omit it and the app starts with `module "QtQuick" is not installed`. A missing module only shows at runtime, so confirm the real set with the smoke-test in [Verifying a built package](#verifying-a-built-package).
+    On openSUSE, the whole QtQuick and Controls import tree lives in `qt6-declarative-imports`. The linked-soname dependencies do **not** pull this package. If you omit it, the app starts with `module "QtQuick" is not installed`. A missing module only shows at runtime, so confirm the real set with the smoke-test in [Verifying a built package](#verify-a-built-package).
 
-## Patching staged source
+## Patch the staged source
 
-Sometimes the build needs a source change the repo doesn't have — a missing QML import, an extra `install()` rule, a stale flag — and you can't or shouldn't commit it. Patch the **staged** copy at build time: the change lives entirely in `.omnipackage/`, and the committed tree stays pristine.
+Sometimes the build needs a source change that the repository doesn't have, and you can't or shouldn't commit it. Examples are a missing QML import, an extra `install()` rule, or a stale flag. Patch the **staged** copy at build time: the change lives entirely in `.omnipackage/`, and the committed tree stays pristine.
 
-Put an **idempotent** script in `.omnipackage/` (guard every edit so re-runs are no-ops) and call it from both formats — the rpm `%prep` (after `%setup`) and the deb `override_dh_auto_configure` (before configure):
+Put an **idempotent** script in `.omnipackage/`. Guard every edit so re-runs are no-ops. Call the script from both formats: the rpm `%prep` (after `%setup`) and the deb `override_dh_auto_configure` (before configure):
 
 ```sh
 # .omnipackage/patch-qml.sh — inject a private-module import that went fully
@@ -121,13 +125,21 @@ override_dh_auto_configure:
 	dh_auto_configure -- -DCMAKE_BUILD_TYPE=Release
 ```
 
-`.omnipackage/` is part of the staged tree, so the script is present in-container at the source root. The same trick installs an upstream-forgotten file straight from the spec/`rules` (`install -Dm644 foo.metainfo.xml %{buildroot}%{_datadir}/metainfo/…`).
+`.omnipackage/` is part of the staged tree, so the script is present in-container at the source root. The same trick installs an upstream-forgotten file straight from the spec or `rules` (`install -Dm644 foo.metainfo.xml %{buildroot}%{_datadir}/metainfo/…`).
 
 ## Electron and Node
 
-`init` detects `package.json` → electron. The whole build runs inside a shared `install.sh` called from the rpm `%install` and the deb `override_dh_auto_install` (the spec `%build` stays empty). It provisions Node, runs the JS build, runs `electron-builder --linux dir`, and stages `dist_electron/linux-unpacked/` into `/opt/<pkg>/`, writing the `.desktop` file, icons, and the `/usr/bin/<pkg>` launcher itself. Reference: [`pulsar`](https://github.com/olegantonyan/pulsar/tree/master/.omnipackage).
+If `init` detects `package.json`, it selects the electron type. The whole build runs inside a shared `install.sh` called from the rpm `%install` and the deb `override_dh_auto_install`. The spec `%build` stays empty. The script does these steps:
 
-Provision the toolchain in `before_build_script` (runs in the source root):
+1. Provisions Node.
+2. Runs the JS build.
+3. Runs `electron-builder --linux dir`.
+4. Stages `dist_electron/linux-unpacked/` into `/opt/<pkg>/`.
+5. Writes the `.desktop` file, the icons, and the `/usr/bin/<pkg>` launcher itself.
+
+Reference: [`pulsar`](https://github.com/olegantonyan/pulsar/tree/master/.omnipackage).
+
+Provision the toolchain in `before_build_script`. This script runs in the source root:
 
 ```sh
 # node-gyp needs a modern python3:
@@ -147,7 +159,7 @@ export NVM_DIR=/nvm PROFILE=/profile; mkdir -p "$NVM_DIR"; touch "$PROFILE"
 nvm --version || { curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.2/install.sh | bash; source "$PROFILE"; }
 ```
 
-Build and stage in `install.sh` (`$1` = buildroot, `$2` = package name):
+Use `install.sh` to build and stage the app (`$1` = buildroot, `$2` = package name):
 
 ```sh
 source /profile
@@ -174,7 +186,7 @@ The spec carries a few defines so rpm doesn't strip or shlibdep the prebuilt bun
 %global __requires_exclude ^.+\\.so\\(\\)\\(64bit\\)$   # drop unversioned bundled-soname Requires
 ```
 
-The deb rules drive `install.sh` and disable strip/shlibdeps (TAB-indented):
+The deb rules drive `install.sh` and disable strip and shlibdeps. The recipes are TAB-indented:
 
 ```makefile
 override_dh_auto_install:
@@ -183,14 +195,14 @@ override_dh_strip:
 override_dh_shlibdeps:
 ```
 
-deb runtime deps are explicit (shlibdeps is off) — the Electron desktop libs, with t64 alternations for newer releases: `"libgtk-3-0t64 | libgtk-3-0"`, `"libatspi2.0-0t64 | libatspi2.0-0"`, plus `libnotify4 libnss3 libxss1 libxtst6 libuuid1 libsecret-1-0 xdg-utils`. rpm auto-detects the versioned system libs.
+Because shlibdeps is off, the deb runtime dependencies are explicit. They are the Electron desktop libraries, with t64 alternations for newer releases: `"libgtk-3-0t64 | libgtk-3-0"`, `"libatspi2.0-0t64 | libatspi2.0-0"`, plus `libnotify4 libnss3 libxss1 libxtst6 libuuid1 libsecret-1-0 xdg-utils`. rpm auto-detects the versioned system libraries.
 
 !!! note
-    Toolchain floor: **glibc ≥ 2.28** (Node 22 prebuilt) and **gcc ≥ 11** (C++20 `<source_location>`). EL8 (gcc-toolset needs `scl enable`) and pre-gcc11 Debian/Ubuntu can't build without a hack — drop them.
+    The toolchain floor is **glibc ≥ 2.28** (Node 22 prebuilt) and **gcc ≥ 11** (C++20 `<source_location>`). EL8 and pre-gcc11 Debian or Ubuntu can't build without a hack. On EL8, gcc-toolset needs `scl enable`. Drop these distros.
 
 ## pacman and Arch
 
-`arch` and `manjaro` build the one `PKGBUILD.liquid` with `makepkg` (OmniPackage runs it as an unprivileged `omnibuild` user — nothing to configure). It's a normal PKGBUILD, Liquid-rendered:
+`arch` and `manjaro` build the one `PKGBUILD.liquid` with `makepkg`. OmniPackage runs `makepkg` as an unprivileged `omnibuild` user, so you do not need to configure anything. It's a normal PKGBUILD, Liquid-rendered:
 
 ```bash
 pkgname={{ package_name }}
@@ -208,13 +220,13 @@ build()   { cd "$srcdir/{{ source_folder_name }}"; <compile>; }
 package() { cd "$srcdir/{{ source_folder_name }}"; <install into $pkgdir>; }
 ```
 
-- **`build_dependencies` are Arch names**; `base-devel` (gcc/make/…) is preinstalled. makepkg runs `--nodeps`, so these — not the PKGBUILD's `depends`/`makedepends` — install the toolchain. No `before_build_script` is needed (rust/go/crystal+shards/python+python-pip/ruby are all in the official repos).
-- **install.sh-based types** (python/ruby/electron): `package()` just runs the shared `.omnipackage/install.sh "$pkgdir"` — no `build()`, no `!lto`.
-- **Output:** `<name>-<ver>-<rel>-<arch>.pkg.tar.zst` + detached `.sig`; the signed repo db is `<project_slug>.db.tar.gz`.
+- **`build_dependencies` are Arch names.** `base-devel` (gcc, make, and other tools) is preinstalled. makepkg runs `--nodeps`, so `build_dependencies` install the toolchain. The PKGBUILD's `depends` and `makedepends` do not. You do not need a `before_build_script`, because rust, go, crystal and shards, python and python-pip, and ruby are all in the official repositories.
+- **install.sh-based types** (python, ruby, electron): `package()` just runs the shared `.omnipackage/install.sh "$pkgdir"`. These types need no `build()` and no `!lto`.
+- **Output:** `<name>-<ver>-<rel>-<arch>.pkg.tar.zst` and a detached `.sig`. The signed repository database is `<project_slug>.db.tar.gz`.
 
-## Verifying a built package
+## Verify a built package
 
-A successful build isn't proof the package installs and runs. Build one rpm and one deb, then inspect the contents and the auto-detected dependencies. The build host is often **not** Debian, so read the `.deb` with `ar`+`tar` rather than `dpkg`:
+A successful build isn't proof the package installs and runs. Build one rpm and one deb. Then inspect the contents and the auto-detected dependencies. The build host is often **not** Debian, so read the `.deb` with `ar`+`tar` rather than `dpkg`:
 
 ```sh
 # RPM
@@ -232,7 +244,7 @@ tar -xOf pkg.pkg.tar.zst .PKGINFO    # pkgname/pkgver/arch/depends
 tar -tf  pkg.pkg.tar.zst             # files (ignore the .PKGINFO/.BUILDINFO/.MTREE dotfiles)
 ```
 
-Static inspection misses **runtime** gaps — a dlopened QML module or plugin that isn't a dependency. For GUI apps, smoke-test the real package in a throwaway container: install it (pulling deps) and run it headless.
+Static inspection misses **runtime** gaps, for example a dlopened QML module or plugin that isn't a dependency. For GUI apps, smoke-test the real package in a throwaway container. Install the package with its dependencies. Then run it headless.
 
 ```sh
 # DEB (apt resolves deps from a local file with the leading ./)

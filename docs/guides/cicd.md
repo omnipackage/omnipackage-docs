@@ -1,14 +1,14 @@
 ---
-description: Run `omnipackage release` from CI — GitHub Actions matrix, image-cache strategies, and the recommended release flow for signed RPM/DEB/pacman pipelines.
+description: "Run `omnipackage release` from CI: GitHub Actions matrix, image-cache strategies, and the recommended release flow for signed RPM, DEB, and pacman pipelines."
 ---
 
 # CI/CD integration
 
-Running `omnipackage release` from CI so every push, tag, or other trigger produces signed packages. For GitLab, see [GitLab CI](gitlab_ci.md).
+Run `omnipackage release` from CI so every push, tag, or other trigger produces signed packages. For GitLab, see [GitLab CI](gitlab_ci.md).
 
 ## GitHub Actions
 
-A suggested setup, adapted from [`mpz`](https://github.com/olegantonyan/mpz). The reference workflows in [`mpz/.github/workflows`](https://github.com/olegantonyan/mpz/tree/master/.github/workflows) are four files:
+This is a suggested setup, adapted from [`mpz`](https://github.com/olegantonyan/mpz). The reference workflows in [`mpz/.github/workflows`](https://github.com/olegantonyan/mpz/tree/master/.github/workflows) are four files:
 
 | File | Trigger | Purpose |
 |------|---------|---------|
@@ -17,21 +17,21 @@ A suggested setup, adapted from [`mpz`](https://github.com/olegantonyan/mpz). Th
 | `omnipackage-stable.yml` | GitHub `release` published | **Stable** channel from a tagged release |
 | `refresh-omnipackage-cache.yml` | Monthly cron + manual | Re-primes the container image cache |
 
-When-to-release lives in the trigger wrappers; how-to-release lives in the shared workflow. The two channels differ only in which `repositories:` entry they publish to and which `version_extractor` they use.
+The trigger wrappers set when to release. The shared workflow sets how to release. The two channels differ only in which `repositories:` entry they publish to and which `version_extractor` they use.
 
-The split (dev packages on every push to `master`, stable packages on each tagged release) is optional: a single workflow publishing to a single `repositories:` entry works just as well. Drop the wrapper you do not need.
+The split into dev packages on every push to `master` and stable packages on each tagged release is optional. A single workflow that publishes to a single `repositories:` entry works just as well. Drop the wrapper you do not need.
 
-### Installing the CLI
+### Install the CLI
 
-Every job needs the `omnipackage` binary. Preferred — the GitHub Action:
+Every job needs the `omnipackage` binary. The preferred method is the GitHub Action:
 
 ```yaml
 - uses: omnipackage/omnipackage-rs@stable   # @master for master builds
 ```
 
-Ubuntu runners only; CPU architecture (x86_64 / aarch64) auto-detected. The channel comes from the pinned ref: `@master` installs the master channel; any other ref, including a version tag, installs the latest stable. The action has one output, `version`. The workflows below use this.
+The action works on Ubuntu runners only. It detects the CPU architecture (x86_64 or aarch64) automatically. The channel comes from the pinned ref. `@master` installs the master channel. Any other ref, including a version tag, installs the latest stable. The action has one output, `version`. The workflows below use this.
 
-Alternative — add the apt repository directly. Use it on non-GitHub CI, or to pin an exact channel:
+Alternatively, add the apt repository directly. Use it on non-GitHub CI, or to pin an exact channel:
 
 ```yaml
 - name: Install omnipackage
@@ -89,8 +89,8 @@ jobs:
 
 Field notes:
 
-- `list-distros` emits a JSON array of distro IDs that `fromJson()` expands into the `release` matrix. Adding a build target to `config.yml` widens the matrix automatically.
-- `concurrency.group` keyed on `(repository, distro)` with `cancel-in-progress: false` queues same-channel runs instead of racing — concurrent writers corrupt repo metadata (`Release`, `Packages.gz`, `repodata/`).
+- `list-distros` emits a JSON array of distro IDs that `fromJson()` expands into the `release` matrix. If you add a build target to `config.yml`, the matrix widens automatically.
+- `concurrency.group` keyed on `(repository, distro)` with `cancel-in-progress: false` queues same-channel runs, so they do not race. Concurrent writers corrupt repository metadata (`Release`, `Packages.gz`, `repodata/`).
 - `fail-fast: false` lets one distro's failure leave the other distros' packages published.
 - `--image-cache github` references the `image_caches:` entry below.
 
@@ -98,7 +98,7 @@ Field notes:
 
 Two thin wrappers pick *when* and *which channel*.
 
-**Next** — `omnipackage-next.yml`. Every push to `master`:
+**Next**: `omnipackage-next.yml` runs on every push to `master`:
 
 ```yaml
 name: Release packages - next
@@ -119,7 +119,7 @@ jobs:
 
 `version_extractor: "git"` derives a unique, monotonic version from the commit. Swap `push:` for `workflow_run:` to publish only from green CI commits.
 
-**Stable** — `omnipackage-stable.yml`. Only when a GitHub release is published:
+**Stable**: `omnipackage-stable.yml` runs only when a GitHub release is published:
 
 ```yaml
 name: Release packages - stable
@@ -138,15 +138,15 @@ jobs:
       version_extractor: "stable"
 ```
 
-Drafts and pre-releases do not trigger. `version_extractor: "stable"` reads the version from the GitHub release tag — see [version_extractors](../configuration/version_extractors.md) for alternatives. Both wrappers also accept `workflow_dispatch` for re-runs without retagging.
+Drafts and pre-releases do not trigger. `version_extractor: "stable"` reads the version from the GitHub release tag. For alternatives, see [version_extractors](../configuration/version_extractors.md). Both wrappers also accept `workflow_dispatch` for re-runs without a new tag.
 
-`secrets: inherit` is required — without it, `OMNIPACKAGE_DOTENV` is not visible to the called workflow.
+`secrets: inherit` is required. Without it, `OMNIPACKAGE_DOTENV` is not visible to the called workflow.
 
-### Image cache priming
+### Prime the image cache
 
 Without a primed cache, every release rebuilds each per-distro container from scratch (minutes per distro). With a cache, `build` starts from a registry pull.
 
-`refresh-omnipackage-cache.yml` re-primes monthly and on demand. Same `list-distros` job; the second job swaps `release` for `prime`:
+`refresh-omnipackage-cache.yml` re-primes monthly and on demand. It has the same `list-distros` job. The second job swaps `release` for `prime`:
 
 {% raw %}
 ```yaml
@@ -176,11 +176,11 @@ jobs:
 ```
 {% endraw %}
 
-- `permissions: packages: write` lets `GITHUB_TOKEN` push images to GHCR (the default is read-only).
-- `cron: '44 6 1 * *'` runs 06:44 UTC on the 1st of each month — off-the-hour minutes avoid scheduler throttling.
-- Re-prime when distro base images receive security updates, the `setup` script changes, or the toolchain in `setup` changes. The monthly cron catches the first; trigger manually for the others.
+- `permissions: packages: write` lets `GITHUB_TOKEN` push images to GHCR. The default is read-only.
+- `cron: '44 6 1 * *'` runs 06:44 UTC on the 1st of each month. Off-the-hour minutes avoid scheduler throttling.
+- When distro base images receive security updates, the `setup` script changes, or the toolchain in `setup` changes, re-prime the cache. The monthly cron catches the first case. For the other cases, trigger the workflow manually.
 
-The matching `image_caches:` entry:
+This is the matching `image_caches:` entry:
 
 ```yaml
 image_caches:
@@ -194,10 +194,10 @@ image_caches:
       password: ${GITHUB_REGISTRY_PASSWORD}
 ```
 
-The three `GITHUB_REGISTRY_*` env vars come from the `.env` blob.
+The three `GITHUB_REGISTRY_*` environment variables come from the `.env` blob.
 
 ### Secrets
 
-`OMNIPACKAGE_DOTENV` is a convenience: paste the entire local `.env` into one multi-line GitHub Actions secret, write it back verbatim in CI, and rotate in one place. The plain pattern (one secret per env var, exposed via `env:` on the step) works equally well; the two can be mixed.
+`OMNIPACKAGE_DOTENV` is a convenience. Paste the entire local `.env` into one multi-line GitHub Actions secret. Write it back verbatim in CI. You then rotate secrets in one place. The plain pattern works equally well: one secret per environment variable, exposed through `env:` on the step. You can mix the two patterns.
 
-`.env` lives in `$GITHUB_WORKSPACE`, is discarded with the runner, is not uploaded as an artifact, and is not visible to the build container unless `config.yml` explicitly maps it.
+`.env` lives in `$GITHUB_WORKSPACE` and is discarded with the runner. It is not uploaded as an artifact. The build container cannot see it unless `config.yml` explicitly maps it.

@@ -1,10 +1,10 @@
 ---
-description: "`omnipackage gpg` reference — generate and convert GPG signing keys for package and repository signing."
+description: "`omnipackage gpg` reference: generate and convert GPG keys for packages and repositories."
 ---
 
 # `omnipackage gpg`
 
-Generate and convert GPG signing keys. See [Signing packages](../guides/signing.md) for the broader workflow (export from your existing keyring, passphrase requirements, etc.).
+Generate and convert GPG keys. For the broader workflow, see [Sign packages](../guides/signing.md). It covers topics such as key export from your keyring and passphrase requirements.
 
 ## `gpg generate`
 
@@ -18,9 +18,9 @@ omnipackage gpg generate --name <name> --email <email> [--format pem|base64]
 |------|---------|-------------|
 | `-n, --name <name>` | — (required) | Key owner name (real name) |
 | `-e, --email <email>` | — (required) | Key owner email |
-| `--format <pem|base64>` | `pem` | `pem` is multi-line ASCII armor; `base64` is the same content base64-encoded into one line, suitable for `.env` and CI secrets |
+| `--format <pem|base64>` | `pem` | `pem` is multi-line ASCII armor. `base64` is the same content base64-encoded into one line, suitable for `.env` and CI secrets |
 
-The generated key is RSA 4096-bit, no expiration, **no passphrase** (OmniPackage cannot use a passphrased key). Generation runs in an isolated `GNUPGHOME` — your real `~/.gnupg` is never touched.
+The generated key is RSA 4096-bit, with no expiration and **no passphrase**. OmniPackage cannot use a key that has a passphrase. Generation runs in an isolated `GNUPGHOME`. OmniPackage never touches your real `~/.gnupg`.
 
 ```sh
 # Typical: write directly into .env
@@ -41,7 +41,7 @@ omnipackage gpg convert [<input>] [--input-format pem|base64] [--output-format p
 | `-i, --input-format <pem|base64>` | `pem` | Format of the input |
 | `-o, --output-format <pem|base64>` | `base64` | Format of the output |
 
-Always writes to stdout. The conversion is loss-free — decoding the `base64` form yields exactly the original `pem` block.
+The command always writes to stdout. The conversion is loss-free. If you decode the `base64` form, you get exactly the original `pem` block.
 
 ```sh
 # pem (e.g. exported from your gpg keyring) → base64 for .env

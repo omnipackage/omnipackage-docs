@@ -6,12 +6,12 @@ site_author: "Oleg Antonyan"
 
 nav:
   - Home: index.md
-  - "Getting started": getting_started.md
+  - "Get started": getting_started.md
   - Guides:
       - "How it works": guides/how_it_works.md
-      - "Signing packages": guides/signing.md
-      - "Publishing to S3": guides/s3_repository.md
-      - "Publishing to a local directory": guides/localfs_repository.md
+      - "Sign packages": guides/signing.md
+      - "Publish to S3": guides/s3_repository.md
+      - "Publish to a local directory": guides/localfs_repository.md
       - "Install page": guides/install_page.md
       - Templates: guides/templates.md
       - "Build recipes": guides/build_recipes.md
@@ -97,7 +97,7 @@ plugins:
       markdown_description: "OmniPackage is a CLI that drives standard Linux packaging tools (rpmbuild, debuild, createrepo_c, dpkg-scanpackages, gpg, podman/docker) from a single YAML config, so one project repo can ship signed RPM and DEB packages to many distros from a single `release` command."
       full_output: llms-full.txt
       sections:
-        Getting started:
+        Get started:
           - index.md: "Documentation home — what OmniPackage is, links into the rest of the site."
           - getting_started.md: "Install the CLI and build the bundled C example end-to-end."
         Guides:

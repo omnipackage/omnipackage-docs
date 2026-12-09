@@ -1,10 +1,10 @@
 ---
-description: "`version_extractors` reference — strategies that produce the version string stamped into each built RPM/DEB/pacman package."
+description: "`version_extractors` reference: strategies that produce the version string stamped into each built RPM, DEB, or pacman package."
 ---
 
 # `version_extractors`
 
-A version extractor produces the version string stamped into the built package. At least one is required. `release` and `build` select one with `--version-extractor <name>`; the first entry is the default.
+A version extractor produces the version string stamped into the built package. At least one is required. `release` and `build` select one with `--version-extractor <name>`. The first entry is the default.
 
 ## Providers
 
@@ -23,7 +23,7 @@ version_extractors:
 
 ### `shell`
 
-Runs a shell command; stdout (trimmed) is the version.
+Runs a shell command. The trimmed stdout is the version.
 
 ```yaml
 version_extractors:
@@ -47,4 +47,4 @@ version_extractors:
 
 ## Failure behavior
 
-An extractor failure stops the command. `file` fails when the file cannot be read or the regex is invalid or does not match; the regex runs over the whole file, and the version is capture group 1 of the first match. `shell` runs via `sh -c` in the project directory and fails on a nonzero exit.
+An extractor failure stops the command. `file` fails when it cannot read the file, or when the regex is invalid or does not match. The regex runs over the whole file. The version is capture group 1 of the first match. `shell` runs the command with `sh -c` in the project root and fails on a nonzero exit.

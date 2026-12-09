@@ -1,10 +1,10 @@
 ---
-description: "`ignore_source_files` reference — patterns excluded from the source tree before it is staged into the build container."
+description: "`ignore_source_files` reference: patterns that OmniPackage excludes from the source tree before it stages the tree into the build container."
 ---
 
 # `ignore_source_files`
 
-A list of patterns that exclude files and directories from the source tree before it gets staged into the build container. Applies equally to RPM, DEB, and pacman builds.
+`ignore_source_files` is a list of patterns that exclude files and directories from the source tree before OmniPackage stages it into the build container. Applies equally to RPM, DEB, and pacman builds.
 
 ```yaml
 ignore_source_files:
@@ -19,16 +19,16 @@ ignore_source_files:
 
 ## What it does
 
-For each build, OmniPackage uses `rsync` to copy the project source into a working directory inside the container (`/root/rpmbuild/SOURCES/<name>/` for RPM, `/output/build/` for DEB, `/work/<name>/` for pacman). Each pattern in `ignore_source_files` is passed verbatim as `--exclude=<pattern>` to that rsync. Matching files never reach the container, never end up in the source tarball that ships inside the RPM, and never enter the `debuild` working tree.
+For each build, OmniPackage uses `rsync` to copy the project source into a working directory inside the container. The directory is `/root/rpmbuild/SOURCES/<name>/` for RPM, `/output/build/` for DEB, and `/work/<name>/` for pacman. OmniPackage passes each pattern in `ignore_source_files` verbatim to that rsync as `--exclude=<pattern>`. Files that match a pattern never reach the container. They never end up in the source tarball that ships inside the RPM, or in the `debuild` working tree.
 
-Two main uses:
+Two primary uses:
 
-- **Keep build artefacts out of the package source.** Prior local builds (`/build`, `/dist`, `/target`, `node_modules`) bloat the staged tree and can confuse the in-container build by colliding with what it is about to produce.
-- **Keep secrets out.** `.env` typically holds the GPG key and S3 credentials. The final package only contains files your spec / `debian/` / `PKGBUILD` recipes install, so a stray `.env` will not ship on its own — but it sits in the container's working tree, available to anything the build script runs. That is a hazard if a script bakes it into a generated config or copies the tree elsewhere. The init templates exclude `.env`; do the same in a config written from scratch.
+- **Keep build artifacts out of the package source.** Prior local builds (`/build`, `/dist`, `/target`, `node_modules`) bloat the staged tree. They can also confuse the in-container build because they collide with the files that it produces.
+- **Keep secrets out.** `.env` typically holds the GPG key and S3 credentials. The final package contains only the files that your spec, `debian/`, or `PKGBUILD` recipes install, so a stray `.env` will not ship on its own. But it sits in the container's working tree, and anything that the build script runs can read it. That is a hazard if a script bakes it into a generated configuration or copies the tree elsewhere. The init templates exclude `.env`. Do the same in a configuration that you write from scratch.
 
 ## Pattern syntax
 
-Patterns are rsync exclude filters (not gitignore — close, but not identical):
+Patterns are rsync exclude filters. They are similar to gitignore patterns, but not identical:
 
 | Pattern | Matches |
 |---------|---------|
@@ -37,11 +37,11 @@ Patterns are rsync exclude filters (not gitignore — close, but not identical):
 | `*.ext` | Any file with that extension, at any depth (basename glob) |
 | `dir/*.tmp` | `*.tmp` files directly inside any `dir/` |
 
-`*` does not cross `/` boundaries (standard rsync). Stick to the four shapes above; fancier patterns (`**`, character classes) are valid in rsync but inconsistent across versions, so avoid them.
+`*` does not cross `/` boundaries (standard rsync). Use only the four shapes above. Other patterns (`**`, character classes) are valid in rsync but inconsistent across versions.
 
 ## Defaults from `omnipackage init`
 
-`omnipackage init` writes a starter `ignore_source_files` matching the detected project type. Common to every type:
+`omnipackage init` writes a starter `ignore_source_files` list that matches the detected project type. Common to every type:
 
 ```yaml
 - .git
@@ -60,4 +60,4 @@ Per-type additions:
 | `ruby` | `/vendor`, `/tmp` |
 | `crystal` | `/lib`, `/bin` |
 
-These are starting points — extend them as the project grows. Real-world examples: [`mpz`](https://github.com/olegantonyan/mpz/blob/master/.omnipackage/config.yml) excludes `/build`; [`omnipackage-rs`](https://github.com/omnipackage/omnipackage-rs/blob/master/.omnipackage/config.yml) excludes `/target`.
+These are initial lists. Extend them as the project grows. In real projects, [`mpz`](https://github.com/olegantonyan/mpz/blob/master/.omnipackage/config.yml) excludes `/build`, and [`omnipackage-rs`](https://github.com/omnipackage/omnipackage-rs/blob/master/.omnipackage/config.yml) excludes `/target`.

@@ -1,10 +1,10 @@
 ---
-description: Publish to a local directory with the localfs provider — the same signed DEB/RPM/pacman repo tree S3 produces, written to a path instead of a bucket. S3 is not required.
+description: Publish to a local directory with the localfs provider. It writes the same signed DEB, RPM, and pacman repository tree as S3, but to a path instead of a bucket. S3 is not required.
 ---
 
-# Publishing to a local directory
+# Publish to a local directory
 
-S3 is not mandatory. The `localfs` provider writes the same signed repository tree to a directory on the host instead of uploading it to a bucket. The output is a standard DEB/RPM/pacman repository, identical to what an S3 target produces.
+S3 is not mandatory. The `localfs` provider writes the same signed repository tree to a directory on the host. It does not upload the tree to a bucket. The output is a standard DEB, RPM, or pacman repository, identical to what an S3 target produces.
 
 Use it to:
 
@@ -23,11 +23,11 @@ Use it to:
     path: "${HOME}/sample-project-repo"
 ```
 
-`path` is the only `localfs` key. Environment placeholders such as `${HOME}` are expanded from the [env file](../configuration/secrets.md). The directory is created if it does not exist.
+`path` is the only `localfs` key. OmniPackage expands environment placeholders such as `${HOME}` from the [env file](../configuration/secrets.md). If the directory does not exist, OmniPackage creates it.
 
 ## What gets written
 
-Each distro lands in its own subdirectory named by [distro id](../distros.md), with the package, the signed native repo metadata, and the public key. The generated [install page](install_page.md) and its sibling files sit at the root:
+Each distro lands in its own subdirectory, named by the [distro id](../distros.md), with the package, the signed native repository metadata, and the public key. The generated [install page](install_page.md) and its sibling files sit at the root:
 
 ```
 sample-project-repo/
@@ -53,14 +53,14 @@ sample-project-repo/
 
 ## Inspect and install locally
 
-Open `install.html` in a browser for the per-distro install snippets, or run `install.sh` to detect the distro and install in one step; `install.json` carries the same data for scripts. Because `localfs` has no public URL, the snippets point at `path` on disk, so they work as-is for installing on the same machine.
+For the per-distro install snippets, open `install.html` in a browser. To detect the distro and install in one step, run `install.sh`. `install.json` carries the same data for scripts. Because `localfs` has no public URL, the snippets point at `path` on disk, so they work as-is when you install on the same machine.
 
-## Self-hosting
+## Self-host the repository
 
-The directory is a complete, standard repository. To serve it over the network, point any static web server (nginx, Caddy, `python -m http.server`) at `path`, or place it on an NFS/SMB share. Package managers consume it like any other repo.
+The directory is a complete, standard repository. To serve it over the network, point any static web server (nginx, Caddy, `python -m http.server`) at `path`. As an alternative, place it on an NFS or SMB share. Package managers consume it like any other repository.
 
-The generated `install.html` links use the on-disk `path`, not your server's URL, so for a networked repo give consumers the repository URL directly. For a turnkey public repo with a matching install page, an [S3-compatible backend](s3_repository.md) is simpler — including self-hosted MinIO, which speaks the same S3 API.
+The generated `install.html` links use the on-disk `path`, not your server's URL. For a networked repository, give consumers the repository URL directly. For a turnkey public repository with an install page that points to the public URL, an [S3-compatible backend](s3_repository.md) is simpler. This includes self-hosted MinIO, which speaks the same S3 API.
 
 ## Retention
 
-[`retain_packages`](../configuration/repositories.md#package-retention) works the same as for S3: each `publish`/`release` keeps the N most recent packages per distro plus the new build and prunes the rest from `path`.
+[`retain_packages`](../configuration/repositories.md#package-retention) works the same as for S3. Each `publish` or `release` keeps the new build and the N most recent packages per distro. It prunes the other packages from `path`.

@@ -1,5 +1,5 @@
 ---
-description: Run OmniPackage on GitLab CI — privileged runners, podman inside the job container, one job per distro generated from config.yml, and an image cache in the GitLab Container Registry.
+description: "Run OmniPackage on GitLab CI: privileged runners, podman inside the job container, one job per distro generated from config.yml, and an image cache in the GitLab Container Registry."
 ---
 
 # GitLab CI
@@ -11,7 +11,7 @@ On a privileged GitLab runner, OmniPackage works the same way as on your machine
 - **Privileged jobs.** On a self-hosted runner, set `privileged = true` under `[runners.docker]` (or `[runners.kubernetes]`) in `config.toml`. GitLab.com hosted Linux runners already allow privileged jobs, because they support Docker-in-Docker.
 - **A job image with podman.** The examples use `quay.io/podman/stable`. It has `curl`, and it stores containers in the `/var/lib/containers` volume, so nested containers work.
 
-With the **shell executor** on a host that has podman or docker, you need neither. Remove `image:` and run the same commands.
+With the **shell executor** on a host that has podman or docker, you need neither. Remove `image:`. Then run the same commands.
 
 ## Pipeline
 
@@ -115,10 +115,10 @@ release:fedora_42:
 
 Notes:
 
-- **Triggers.** Tags and manual runs ("Run pipeline") release packages. Schedules only prime the image cache. Change `workflow:rules` if you need other triggers. For example, add `$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH` and a separate `repositories:` entry to publish every push to the default branch, like the [GitHub setup](cicd.md#stable-vs-next-triggers).
+- **Triggers.** Tags and manual runs ("Run pipeline") release packages. Schedules only prime the image cache. If you need other triggers, change `workflow:rules`. For example, to publish every push to the default branch, add `$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH` and a separate `repositories:` entry. This is like the [GitHub setup](cicd.md#stable-vs-next-triggers).
 - **`resource_group`** runs only one release job per distro at a time, even across pipelines. This is like the GitHub concurrency group. Two jobs that write to the same repository at the same time break its metadata.
 - **Variables.** GitLab passes top-level `variables:` to child pipelines. Set `OMNIPACKAGE_REPOSITORY` and `OMNIPACKAGE_IMAGE_CACHE` once, in `.gitlab-ci.yml`.
-- **Architecture.** Packages are built for the runner's CPU. For aarch64, use runner tags (for example `saas-linux-small-arm64`), the `stable-aarch64` install URL, and a separate `repositories:` entry. Arch and Manjaro are x86_64 only.
+- **Architecture.** OmniPackage builds packages for the runner's CPU. For aarch64, use runner tags (for example `saas-linux-small-arm64`), the `stable-aarch64` install URL, and a separate `repositories:` entry. Arch and Manjaro are x86_64 only.
 - **Storage errors.** If podman fails with overlay mount errors, add `STORAGE_DRIVER: vfs` to `.omnipackage`. It is slower, but it works on any filesystem.
 
 ## Image cache on GitLab Container Registry
@@ -140,9 +140,9 @@ The images are `$CI_REGISTRY_IMAGE/<distro_id>:omnipackage-cache`. GitLab sets a
 Steps:
 
 1. Run the pipeline once with an empty `OMNIPACKAGE_IMAGE_CACHE`. Release jobs start from plain distro images and run `setup` themselves.
-2. Run **prime**. Start a pipeline manually and run the `prime` job, or add a schedule. Once a month is enough. Also prime again when `build_dependencies` or `before_build_script` change. See [`prime`](../cli/prime.md).
+2. Run **prime**. Start a pipeline manually. Then run the `prime` job. Alternatively, add a schedule. Once a month is enough. When `build_dependencies` or `before_build_script` change, prime again. See [`prime`](../cli/prime.md).
 3. Set `OMNIPACKAGE_IMAGE_CACHE: gitlab`. Release jobs now pull the cached images and skip `setup`.
 
 ## Secrets
 
-Store secrets as masked [CI/CD variables](https://docs.gitlab.com/ci/variables/) in Settings → CI/CD → Variables. You need the GPG key and the S3 credentials. Create the key with `omnipackage gpg generate --format base64`: the output is one line, so GitLab can mask it. `${...}` in `config.yml` reads environment variables first, so you do not need a `.env` file. Child pipelines get project variables automatically. Mark the variables as protected only if you release from protected branches or tags.
+Store secrets as masked [CI/CD variables](https://docs.gitlab.com/ci/variables/) in Settings → CI/CD → Variables. You need the GPG key and the S3 credentials. Create the key with `omnipackage gpg generate --format base64`: the output is one line, so GitLab can mask it. `${...}` in `config.yml` reads environment variables first, so you do not need a `.env` file. Child pipelines get project variables automatically. If you release from unprotected branches or tags, do not mark the variables as protected.

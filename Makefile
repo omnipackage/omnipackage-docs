@@ -1,13 +1,18 @@
+PYTHON := $(shell command -v python3 || echo python)
+VENV := .venv
+BIN := $(VENV)/bin
+
 .PHONY: deps serve build gh_deploy
 
 serve:
-	mkdocs serve
+	$(BIN)/mkdocs serve
 
 deps:
-	pip install -r requirements.txt
+	$(PYTHON) -m venv $(VENV)
+	$(BIN)/pip install -r requirements.txt
 
 build:
-	mkdocs build
+	$(BIN)/mkdocs build
 
 gh_deploy:
-	mkdocs gh-deploy --force --strict
+	$(BIN)/mkdocs gh-deploy --force --strict

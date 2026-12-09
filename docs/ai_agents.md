@@ -1,10 +1,10 @@
 ---
-description: Use OmniPackage with AI coding agents — install the Claude Code skill as a plugin, or point any agent at the full docs in one file.
+description: "Use OmniPackage with AI coding agents: install the Claude Code skill as a plugin, or point any agent at the full docs in one file."
 ---
 
 # Use with AI agents
 
-OmniPackage ships an agent skill so AI coding assistants can scaffold, fill, and debug your packaging.
+OmniPackage ships an agent skill so AI coding assistants can scaffold, fill, and debug your package configuration.
 
 ## Claude Code
 
@@ -21,7 +21,7 @@ CLI equivalent: `claude plugin marketplace add omnipackage/omnipackage-rs && cla
 
 Point it at the full documentation in one file:
 
-- <https://docs.omnipackage.org/llms-full.txt> — the whole site as a single Markdown file
-- <https://docs.omnipackage.org/llms.txt> — a short index of the pages
+- <https://docs.omnipackage.org/llms-full.txt>: the whole site as a single Markdown file
+- <https://docs.omnipackage.org/llms.txt>: a short index of the pages
 
-Both follow the [llms.txt](https://llmstxt.org/) convention; paste the URL into your agent or `curl` it in.
+Both use the [llms.txt](https://llmstxt.org/) convention. Paste the URL into your agent, or `curl` it in.

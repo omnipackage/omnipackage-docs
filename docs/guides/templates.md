@@ -1,5 +1,5 @@
 ---
-description: Liquid templates for the RPM `.spec` file, DEB `debian/` control files, and pacman `PKGBUILD` — available context, per-distro values, and shared snippets.
+description: Liquid templates for the RPM `.spec` file, the DEB `debian/` control files, and the pacman `PKGBUILD`. This page covers the available context, per-distro values, and shared snippets.
 ---
 
 # Templates
@@ -8,9 +8,13 @@ OmniPackage renders the RPM `.spec` file, the DEB `debian/` control files, and t
 
 ## Why template
 
-A working `.spec` file or `debian/control` is mostly boilerplate identical across distros in a family — same `%build` recipe, same `Source0`, same `Description`. The parts that differ are small: package dependency names (`qt6-base-common-devel` on openSUSE vs. `qt6-qtbase-devel` on Fedora), optional CMake flags (Qt5 vs. Qt6), occasional tool overrides (a different compiler on an older distro).
+A valid `.spec` file or `debian/control` is mostly boilerplate that is identical across the distros in a family. The `%build` recipe, `Source0`, and `Description` are the same. The parts that differ are small:
 
-Without templating, you would carry a copy of the spec for every distro and watch them drift. With templating, one `.spec.liquid` and one `debian/` directory; everything that varies — names, version, maintainer, deps, custom flags — comes from `config.yml` per distro.
+- Package dependency names, for example `qt6-base-common-devel` on openSUSE and `qt6-qtbase-devel` on Fedora.
+- Optional CMake flags, for example for Qt5 or Qt6.
+- Occasional tool overrides, for example a different compiler on an older distro.
+
+Without templates, you must carry a copy of the spec for every distro, and the copies drift apart. With templates, you keep one `.spec.liquid` and one `debian/` directory. All values that vary come from `config.yml` for each distro: names, version, maintainer, dependencies, and custom flags.
 
 ## Where templates live
 
@@ -27,9 +31,9 @@ pacman:
   pkgbuild_template: ".omnipackage/PKGBUILD.liquid"
 ```
 
-- **RPM**: a single file ending in `.liquid`. The rendered output goes into the rpmbuild tree as the spec file.
-- **DEB**: a directory. Every file inside ending in `.liquid` is rendered (the `.liquid` suffix is stripped: `control.liquid` → `control`). Files without `.liquid` are copied verbatim — useful for `compat`, license files, scripts, etc.
-- **pacman**: a single file ending in `.liquid`. The rendered output is the `PKGBUILD` that `makepkg` builds (Arch, Manjaro) — a normal PKGBUILD with `build()` / `package()` functions.
+- **RPM**: a single file with the `.liquid` suffix. The rendered output goes into the rpmbuild tree as the spec file.
+- **DEB**: a directory. OmniPackage renders every file in it that ends in `.liquid` and removes the `.liquid` suffix (`control.liquid` → `control`). OmniPackage copies files without `.liquid` verbatim. This is useful for files such as `compat`, license files, and scripts.
+- **pacman**: a single file with the `.liquid` suffix. The rendered output is the `PKGBUILD` that `makepkg` builds (Arch, Manjaro). It is a normal PKGBUILD with `build()` and `package()` functions.
 
 A typical DEB tree contains `control.liquid`, `changelog.liquid`, `rules.liquid`, and `compat.liquid`. See the [`c_makefile` example]({{ examples_github_url }}/tree/master/c_makefile/.omnipackage/deb) for a complete minimal set.
 
@@ -42,15 +46,15 @@ Every template renders with these in scope:
 | Variable | Type | Source |
 |----------|------|--------|
 | `version` | string | Output of the configured `version_extractor` |
-| `current_time_rfc2822` | string | Render-time timestamp; used in `debian/changelog` |
+| `current_time_rfc2822` | string | Render-time timestamp. `debian/changelog` uses it. |
 | `package_name` | string | From the build entry in `config.yml` |
 | `maintainer` | string | From the build entry |
 | `homepage` | string | From the build entry |
 | `description` | string | From the build entry |
 | `build_dependencies` | array of strings | From the build entry |
 | `runtime_dependencies` | array of strings | From the build entry |
-| `secrets` | object (string → string) | From the `secrets:` block; access as `{{ secrets.MY_KEY }}` |
-| `source_folder_name` | string | RPM and pacman — name of the staged source tarball directory (the pacman source is `{{ source_folder_name }}.tar.gz`) |
+| `secrets` | object (string → string) | From the `secrets:` block. Access a value as `{{ secrets.MY_KEY }}`. |
+| `source_folder_name` | string | RPM and pacman: the name of the staged source tarball directory. The pacman source is `{{ source_folder_name }}.tar.gz`. |
 
 Arrays render with the Liquid `join` filter:
 
@@ -59,13 +63,13 @@ BuildRequires: {{ build_dependencies | join: ' ' }}
 Requires: {{ runtime_dependencies | join: ', ' }}
 ```
 
-(RPM uses spaces, DEB uses `, ` — the templates choose, not the engine.)
+RPM uses spaces and DEB uses `, `. The templates choose the separator, not the engine.
 
 ## Custom per-distro variables
 
-Any field on a build entry in `config.yml` beyond the known keys above is passed straight into the template context with the same name. This is the mechanism for per-distro variation.
+OmniPackage passes any field on a build entry in `config.yml` beyond the known keys above straight into the template context, with the same name. This is the mechanism for per-distro variation.
 
-Example from [`mpz`](https://github.com/olegantonyan/mpz/blob/master/.omnipackage/config.yml) — same Qt-based project compiled against Qt5 or Qt6 depending on the distro:
+This example from [`mpz`](https://github.com/olegantonyan/mpz/blob/master/.omnipackage/config.yml) compiles the same Qt-based project against Qt5 on some distros and Qt6 on others:
 
 ```yaml
 debian_qt5: &debian_qt5
@@ -84,22 +88,22 @@ builds:
     <<: *debian_qt6
 ```
 
-Then in the [shared spec / rules templates](https://github.com/olegantonyan/mpz/blob/master/.omnipackage/deb/rules.liquid):
+Then, in the [shared spec and rules templates](https://github.com/olegantonyan/mpz/blob/master/.omnipackage/deb/rules.liquid):
 
 ```liquid
 cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr {{ CMAKE_EXTRA_CLI }} ..
 ```
 
-For Qt5 distros this expands to `... -DUSE_QT5=ON ..`; for Qt6 distros it expands to `...  ..` (the extra space is harmless to `cmake`). One template, two distro flavors, no fork.
+For Qt5 distros, this expands to `... -DUSE_QT5=ON ..`. For Qt6 distros, it expands to `...  ..`. The extra space is harmless to `cmake`. One template serves two distro flavors, with no fork.
 
-Custom values can be strings, integers, floats, or booleans — whatever YAML produces. They are addressed by the same key used in YAML.
+Custom values can be strings, integers, floats, or booleans: any type that YAML produces. Templates address them by the same key as in YAML.
 
 ## Liquid basics
 
-- `{{ var }}` — substitute a value.
-- `{{ var | filter }}` — apply a filter (`join`, `upcase`, `default`, `size`, etc.).
-- `{% if cond %}...{% endif %}` — conditional block.
-- `{% for x in arr %}...{% endfor %}` — loop.
+- `{{ var }}`: substitute a value.
+- `{{ var | filter }}`: apply a filter, for example `join`, `upcase`, `default`, or `size`.
+- `{% if cond %}...{% endif %}`: conditional block.
+- `{% for x in arr %}...{% endfor %}`: loop.
 
 Useful patterns:
 
@@ -115,8 +119,8 @@ Requires: {{ runtime_dependencies | join: ', ' }}
 
 ## Undefined variables render as empty
 
-Referencing a variable that was not set anywhere does **not** error — it renders as an empty string (and evaluates as falsy in `{% if %}`). This is deliberate, so a custom variable like `CMAKE_EXTRA_CLI` can be set on some distros and omitted on others without conditional guards in the template.
+A reference to a variable that is not set anywhere does **not** cause an error. The variable renders as an empty string. In `{% if %}`, it evaluates as falsy. This is deliberate, so a custom variable like `CMAKE_EXTRA_CLI` can be set on some distros and omitted on others without conditional guards in the template.
 
-The flip side: typos render silently. If a value is not appearing where you expect, double-check the spelling in both `config.yml` and the template.
+The flip side: typos render silently. If a value does not appear where you expect, double-check the spelling in both `config.yml` and the template.
 
 {% endraw %}
